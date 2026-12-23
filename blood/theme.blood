@@ -1,6 +1,6 @@
 namespace goldeneye
 
-pub const VERSION: str = "0.7.7"
+pub const VERSION: str = "0.8.0"
 
 pub const ROLE_NONE: u8 = 0
 pub const ROLE_FRAME: u8 = 1

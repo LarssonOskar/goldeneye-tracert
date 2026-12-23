@@ -16,12 +16,16 @@
 ║ ORIGIN Stockholm, SE   →   ACTIVE Tokyo, JP   268.2ms   ROUTE LOCK 100%                ║
 ╠════════════════════════════════════════════════════════════════════════════════════════╣
 ║ › TARGET LOCKED // ORBITAL SOLUTION CONVERGED                                          ║
-╚═┤ GOLDENEYE TRACE v0.7.7 ├═════════════════════════════════════════════════════════════╝
+╚═┤ GOLDENEYE TRACE v0.8.0 ├═════════════════════════════════════════════════════════════╝
 ```
 
 ![GoldenEye Tracert running a locked demo mission](docs/preview.png)
 
 The route is real. The satellite theater is not.
+
+The official build is a native [Blood](https://github.com/anomalyco/blood) binary
+with no Node.js runtime dependency. The TypeScript implementation in `src/`
+stays alongside it as the rendering oracle and portable fallback.
 
 ## What it does
 
@@ -35,6 +39,7 @@ The route is real. The satellite theater is not.
 - Interpolates great-circle arcs and splits them at the antimeridian, so a Honolulu → Tokyo hop wraps across the Pacific instead of cutting across the whole map.
 - Reports `TARGET LOCKED` only when the final hop really is the resolved target. Otherwise you get `NO TARGET LOCK`.
 - Boots with an orbital-array startup sequence, then lets you pause, retrace and switch themes without leaving the terminal.
+- Starts instantly as a self-contained native binary (about 2.3 MB) and runs geolocation, origin lookup and update checks on a background worker so network latency never stalls the animation.
 
 ![Route being acquired live, with a partial great-circle path and active reticle](docs/preview-live.png)
 
@@ -86,7 +91,8 @@ This is a text-only homage to Boris Grishenko and his counter-trace spike in *Go
 
 ## Requirements
 
-- **Node.js 22.18 or newer** — the CLI runs TypeScript directly via Node's native type stripping.
+- **macOS 15+ on Apple Silicon** for the official native Blood binary installed by Homebrew. It does not need Node.js.
+- **Node.js 22.18 or newer** on other platforms, where the Homebrew formula and source checkout fall back to the TypeScript implementation in `src/`.
 - `traceroute` on macOS/Linux, or the built-in `tracert` on Windows.
 - A terminal with Unicode braille and truecolor support (Ghostty, iTerm2, WezTerm, Kitty, Apple Terminal, Windows Terminal, etc.).
 - Network access for geolocation. Use `--no-geo` for an offline, coordinates-free run; `--demo` works completely offline.
@@ -104,7 +110,9 @@ brew install goldeneye-tracert
 goldeneye-tracert --demo
 ```
 
-The formula lives in [LarssonOskar/homebrew-goldeneye](https://github.com/LarssonOskar/homebrew-goldeneye).
+On Apple Silicon macOS the formula installs the prebuilt native Blood binary; on
+other platforms it installs the TypeScript build, which requires Node.js. The
+formula lives in [LarssonOskar/homebrew-goldeneye](https://github.com/LarssonOskar/homebrew-goldeneye).
 
 ### Updating
 
@@ -124,19 +132,24 @@ Use `--no-update-check` to skip the daily GitHub request, for example in scripts
 git clone https://github.com/LarssonOskar/goldeneye-tracert.git
 cd goldeneye-tracert
 
-# no runtime dependencies — just run it
+# native Blood build (macOS 15+ Apple Silicon, Blood 0.0.19)
+cd blood
+blood build . -o .build/goldeneye --release
+./.build/goldeneye --demo
+
+# TypeScript reference build (Node.js 22.18+)
 node src/cli.ts --demo
 
-# trace something real
+# trace something real with the reference build
 node src/cli.ts 1.1.1.1
 
-# install the command locally
+# install the reference command locally
 npm install
 npm link
 goldeneye-tracert example.com --theme green
 ```
 
-Or run it through npm:
+Or run the TypeScript reference through npm:
 
 ```sh
 npm start -- --demo
@@ -212,16 +225,20 @@ Ice: ![Ice theme](docs/preview-ice.png)
 
 ## How it works
 
-1. **Trace** — `src/runner.ts` spawns the platform traceroute binary and parses its output line by line (`src/traceroute.ts`). Header parsing gives us the resolved target IP and hop limit.
-2. **Locate** — public hop IPs are batched through ip-api.com. The provider falls back to ipwho.is, caches successful lookups in `~/.cache/goldeneye-tracert/geo.json`, and skips RFC1918/loopback/CGNAT addresses. Your origin is resolved separately.
-3. **Project** — `src/geo.ts` computes haversine distances and spherical interpolation. `src/map.ts` maps lat/lon to terminal cells and splits paths where they cross the antimeridian.
-4. **Draw** — `src/render/braille.ts` gives each character cell a 2×4 braille dot matrix. `src/render/frame.ts` composes the map, reticle, labels and telemetry panels; `src/render/boot.ts` handles the startup sequence. The whole frame is written to the alternate screen at ~15 fps.
+The official app lives in `blood/`. The TypeScript reference in `src/` mirrors
+the same behavior for golden-frame comparisons and portable fallback.
+
+1. **Trace** — `blood/runner.blood` spawns the platform traceroute binary and `blood/traceroute.blood` parses its output line by line. Header parsing gives us the resolved target IP and hop limit.
+2. **Locate** — public hop IPs are batched through ip-api.com with ipwho.is as fallback, cached in `~/.cache/goldeneye-tracert/geo.json`, and RFC1918/loopback/CGNAT addresses are skipped. Origin lookup runs through ifconfig.co. The network work runs on a background `std.tasks` worker (`blood/net_worker.blood`) so the UI never blocks.
+3. **Project** — `blood/geo.blood` computes haversine distances and spherical interpolation. `blood/map.blood` maps lat/lon to terminal cells and splits paths where they cross the antimeridian.
+4. **Draw** — `blood/braille.blood` gives each character cell a 2×4 braille dot matrix. `blood/frame.blood` composes the map, reticle, labels and telemetry panels; `blood/boot.blood` handles the startup sequence. The whole frame is written to the alternate screen at ~15 fps.
 5. **Reveal** — hops are plotted one at a time along their great-circle arcs. When the route reaches the resolved target, the reticle locks; otherwise the trace ends with `NO TARGET LOCK`.
 
-The land mask is generated from [Natural Earth 1:50m land](https://www.naturalearthdata.com/) (public domain) and baked into `src/data/land.ts` as a gzipped mask. To regenerate it:
+The land mask is generated from [Natural Earth 1:50m land](https://www.naturalearthdata.com/) (public domain) and baked into `src/data/land.ts` as a gzipped mask, then mirrored into `blood/land_data.blood`. To regenerate it:
 
 ```sh
 npm run build:land
+cd blood && node sync-land.mjs
 ```
 
 ### Protocols and ECMP paths
@@ -241,14 +258,30 @@ Not reaching the target is often the target or its edge network filtering probes
 
 ## Development
 
+The official implementation lives in `blood/` and is built with Blood 0.0.19:
+
+```sh
+cd blood
+blood check .
+blood test .                  # 20 unit + integration tests
+blood build . -o .build/goldeneye --release
+
+node verify.mjs --sweep       # 30 golden checks + 500-frame parity sweep
+python3 pty-smoke.py          # 4 real-PTY interactive scenarios
+node bench.mjs --runs 15      # Blood binary vs Node reference
+```
+
+The TypeScript reference in `src/` is kept as the rendering oracle and
+fallback, with its own suite:
+
 ```sh
 npm install
-npm test           # node:test unit + CLI integration tests
+npm test           # 65 node:test unit + CLI integration tests
 npm run typecheck  # strict TypeScript, no emit
 npm start -- --demo
 ```
 
-The codebase follows a test-driven loop at these seams:
+The reference follows a test-driven loop at these seams:
 
 - `parseHopLine` / `parseTracerouteHeader` — real traceroute text formats
 - `geo` — haversine, great-circle interpolation, antimeridian behavior
@@ -256,7 +289,7 @@ The codebase follows a test-driven loop at these seams:
 - `renderFrame` — exact frame dimensions and visible mission state
 - `main` — end-to-end CLI behavior with an injected runner and geo provider
 
-Preview screenshots are generated with headless Chrome:
+Preview screenshots are generated from the TypeScript oracle with headless Chrome:
 
 ```sh
 npm run preview

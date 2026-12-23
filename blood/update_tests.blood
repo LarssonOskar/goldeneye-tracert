@@ -6,7 +6,7 @@ test "version comparison matches semantic ordering" {
     assert compare_versions("0.5.1", "0.5.2") == -1
     assert is_newer_version("1.0.0", "0.9.9")
     assert !is_newer_version("0.5.2", "0.5.2")
-    assert normalize_version(" v0.7.7") == "0.7.7"
+    assert normalize_version(" v0.8.0") == "0.8.0"
 
     let steps = update_steps()
     assert steps.len() == 2

@@ -1,8 +1,9 @@
-# GoldenEye Tracert — Blood rewrite
+# GoldenEye Tracert — native Blood build
 
-A native Blood 0.0.19 port of GoldenEye Tracert. The TypeScript CLI stays in
-the repository next to it so both implementations can be built, tested and
-benchmarked side by side.
+This is the official GoldenEye Tracert implementation: a native Blood 0.0.19
+build shipped in releases and installed by Homebrew on Apple Silicon macOS.
+The TypeScript CLI stays in `../src` as the rendering oracle, parity test
+target and fallback for platforms without a native build.
 
 The Blood build is feature-complete for the CLI described in the main README:
 
@@ -66,8 +67,9 @@ if the mask changes.
 ## Local launcher
 
 `run.sh` builds the release binary on demand (whenever a `.blood` file is
-newer) and runs it. It is linked as `goldeneye-tracert-blood` on this machine,
-next to the existing Node CLI (`goldeneye-tracert`):
+newer) and runs it. For development it is linked as
+`goldeneye-tracert-blood` on this machine, while `goldeneye-tracert` is the
+Homebrew-installed official binary:
 
 ```sh
 goldeneye-tracert-blood --demo
@@ -159,30 +161,31 @@ Live network and worker checks were also exercised manually:
 
 ## Measurements
 
-Apple M2 Pro, macOS arm64, Node 26.13.0, Blood 0.0.19, release build.
+Apple M2 Pro, macOS arm64, Node 22.18.0, Blood 0.0.19, release build.
 Median of 15 runs from `bench.mjs` (wall time includes spawning the process).
 
 | Case | Node wall ms | Node RSS MB | Blood wall ms | Blood RSS MB | Speedup | RSS ratio |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| `--version` | 730.7 | 84.5 | 10.2 | 1.9 | 71.4× | 44.7× |
-| `--demo --once 120x40` | 828.8 | 118.4 | 25.6 | 11.8 | 32.3× | 10.0× |
-| `--demo --once 132x44` | 777.1 | 118.4 | 24.1 | 11.9 | 32.3× | 9.9× |
-| `--demo --once 132x44 color` | 857.2 | 118.5 | 24.2 | 11.9 | 35.4× | 10.0× |
+| `--version` | 91.2 | 98.2 | 1.8 | 2.1 | 49.8× | 47.3× |
+| `--demo --once 120x40` | 114.9 | 134.2 | 4.1 | 11.9 | 28.0× | 11.3× |
+| `--demo --once 132x44` | 116.7 | 134.9 | 4.3 | 11.9 | 27.3× | 11.3× |
+| `--demo --once 132x44 color` | 120.2 | 134.7 | 4.2 | 11.9 | 28.6× | 11.3× |
 
 Sizes:
 
 | Artifact | Size |
 | --- | ---: |
-| Blood release binary (full app, embedded mask, HTTP/TLS, links `libSystem`) | 2,310,326 B (2.20 MiB) |
-| Blood `--opt z` binary | 1,848,456 B (1.76 MiB) |
+| Official Blood release binary (full app, embedded mask, HTTP/TLS, links `libSystem`) | 2,326,950 B (2.22 MiB) |
+| Blood `--opt z` binary | 1,865,048 B (1.78 MiB) |
 | Node app npm tarball / unpacked source | 109 KB / 240 KB |
-| Node runtime install required by the app (Node 26.13.0 Homebrew) | ~77 MB |
+| Node runtime install required by the reference build (Node 22.18.0) | ~77 MB |
 | Blood developer toolchain (`~/.blood/toolchains/v0.0.19`) | 212 MB |
 
 The demo-only Blood POC was 520 KiB; adding `pkg/http` + `pkg/tls` (HTTPS
-geolocation, update check) brings the full binary to 2.14 MiB while staying
-~35× smaller than the installed Node runtime. The 9.3 MB land mask makes up
-most of the ~12 MB RSS; bit-packing it would drop RSS to a few MB.
+geolocation, update check) and the denser map stipple brings the full binary to
+2.22 MiB while staying ~35× smaller than the installed Node runtime. The
+9.3 MB land mask makes up most of the ~12 MB RSS; bit-packing it would drop RSS
+to a few MB.
 
 ## Known differences / caveats
 
@@ -208,9 +211,10 @@ most of the ~12 MB RSS; bit-packing it would drop RSS to a few MB.
   deterministic golden checks; they do not affect normal CLI behaviour.
 - **Help text:** updated to say "Native Blood build (0.0.19)" instead of the
   Node runtime requirement.
-- `--update` still drives Homebrew (`brew update && brew upgrade
-  goldeneye-tracert`); packaging a native Blood binary into the Homebrew
-  formula is outside this worktree.
+- **Homebrew packaging:** the formula installs the prebuilt native macOS arm64
+  binary on Apple Silicon and keeps the TypeScript reference build via Node.js
+  as a fallback on Intel macOS and Linux. `--update` still drives Homebrew
+  (`brew update && brew upgrade goldeneye-tracert`).
 
 ## Compatibility details worth knowing
 

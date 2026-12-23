@@ -101,7 +101,7 @@ def settle_and_frame(fd, flush=0.12):
 def last_frame(data):
     parts = data.split(b"\x1b[H")
     for part in reversed(parts):
-        if b"GOLDENEYE TRACE v0.7.7" in part or b"BOOT SEQUENCE" in part:
+        if b"GOLDENEYE TRACE v0.8.0" in part or b"BOOT SEQUENCE" in part:
             return part.decode("utf-8", "replace")
     return data.decode("utf-8", "replace")
 

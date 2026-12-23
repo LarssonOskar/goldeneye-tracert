@@ -272,11 +272,11 @@ pub fn main() -> u8 needs { std.sys.Host, std.os.Libc } {
         return 0
     }
     if cfg.version {
-        std.sys.Stdio.write_out("goldeneye-tracert 0.7.7\n") catch { std.sys.IoError { .. } => return 1 }
+        std.sys.Stdio.write_out("goldeneye-tracert ${VERSION}\n") catch { std.sys.IoError { .. } => return 1 }
         return 0
     }
     if cfg.update {
-        std.sys.Stdio.write_out("goldeneye-tracert 0.7.7 // updating through Homebrew\n") catch {
+        std.sys.Stdio.write_out("goldeneye-tracert ${VERSION} // updating through Homebrew\n") catch {
             std.sys.IoError { .. } => return 1,
         }
         let code = run_brew_update()
