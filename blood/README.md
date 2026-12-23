@@ -63,10 +63,31 @@ The Blood build is feature-complete for the CLI described in the main README:
 `land_data.blood` is generated from `src/data/land.ts`; run `node sync-land.mjs`
 if the mask changes.
 
+## Local launcher
+
+`run.sh` builds the release binary on demand (whenever a `.blood` file is
+newer) and runs it. It is linked as `goldeneye-tracert-blood` on this machine,
+next to the existing Node CLI (`goldeneye-tracert`):
+
+```sh
+goldeneye-tracert-blood --demo
+goldeneye-tracert-blood --demo --once --width 120 --height 40 --no-color
+goldeneye-tracert-blood 1.1.1.1 --no-color
+goldeneye-tracert-blood --help
+```
+
+If the symlink is missing, recreate it with:
+
+```sh
+ln -s "$(pwd)/run.sh" ~/.local/bin/goldeneye-tracert-blood
+```
+
+`~/.local/bin/blood` is linked to `~/.blood/bin/blood` as well, so the
+developer checks below run without exporting `PATH` first.
+
 ## Run it
 
 ```sh
-export PATH="$HOME/.blood/bin:$PATH"
 cd blood
 
 blood check .
