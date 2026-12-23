@@ -882,7 +882,7 @@ pub fn run_interactive(cfg: CliConfig) -> u8 needs { std.sys.Host, std.os.Libc, 
                 )
             }
             let frame_out = "\x1b[H"
-            frame_out.push(rendered)
+            frame_out.push(rendered.replace("\n", "\r\n"))
             let _ = term_write(frame_out)
             last_frame = now
             let _ = last_frame

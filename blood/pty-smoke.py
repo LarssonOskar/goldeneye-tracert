@@ -143,12 +143,25 @@ def wait_exit(fd, pid, timeout=4):
     return None, out
 
 
+def assert_frame_layout(frame):
+    # Raw mode disables the tty's ONLCR output processing, so frames must carry
+    # explicit CRLF line endings; otherwise lines staircase and the map appears
+    # striped in a real terminal.
+    assert "\r\n" in frame, "frame missing CRLF in raw mode"
+    lines = frame.split("\r\n")
+    assert len(lines) == ROWS, f"expected {ROWS} rows, got {len(lines)}"
+    bad = [i for i, line in enumerate(lines) if len(line) != COLS]
+    assert not bad, f"rows not {COLS} columns: {bad[:3]}"
+
+
 def test_boot_pause_quit():
     pid, fd = spawn(["--demo", "--no-color"])
     boot = drain(fd, 0.35)
     assert b"BOOT SEQUENCE" in boot and b"GOLDENEYE" in boot, "boot frame"
+    assert b"\r\n" in boot, "boot frame missing CRLF in raw mode"
     os.write(fd, b"x")
     frame = wait_for_frame(fd, "ORBITAL TRACK", 1.5)
+    assert_frame_layout(frame)
     assert "SIGNAL ANALYSIS" in frame, "main frame after boot skip"
     assert "TARGET goldeneye.example" in frame
     os.write(fd, b" ")
