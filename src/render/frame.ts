@@ -197,10 +197,12 @@ function drawTerrain(
   const latTolerance = (latSpan / canvas.dotHeight) * 1.1;
   // Keep roughly the same number of interior land dots regardless of terminal
   // size. Small windows otherwise sample only a faint handful of land cells.
+  // Four times the original density gives the land stipple more definition
+  // while keeping the dot-matrix terminal look.
   const landDensity = clamp(
-    600 / Math.max(1, canvas.dotWidth * canvas.dotHeight * 0.3),
-    0.08,
-    0.3,
+    2400 / Math.max(1, canvas.dotWidth * canvas.dotHeight * 0.3),
+    0.24,
+    0.52,
   );
 
   const lons = new Float32Array(canvas.dotWidth);

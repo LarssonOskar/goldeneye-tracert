@@ -230,8 +230,10 @@ fn draw_terrain(
     let lat_span = bounds.north - bounds.south
     let lon_tolerance = (lon_span / canvas.dot_width.to_f64()) * 1.1
     let lat_tolerance = (lat_span / canvas.dot_height.to_f64()) * 1.1
+    // Four times the original dot density: more land stipple definition while
+    // keeping the dot-matrix terminal look.
     let denom = max_f64(1.0, canvas.dot_width.to_f64() * canvas.dot_height.to_f64() * 0.3)
-    let land_density = clamp_f64(600.0 / denom, 0.08, 0.3)
+    let land_density = clamp_f64(2400.0 / denom, 0.24, 0.52)
 
     let lons = Vec.with_capacity<f32>(canvas.dot_width)
     for x in 0..canvas.dot_width {
