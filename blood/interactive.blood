@@ -199,7 +199,7 @@ fn apply_trace_events(
     }
 }
 
-pub fn run_interactive(cfg: CliConfig) -> u8 needs { std.sys.Host, std.os.Libc } {
+pub fn run_interactive(cfg: CliConfig) -> u8 needs { std.sys.Host, std.os.Libc, std.tasks.Tasks } {
     let boot_start = now_ms()
     let (default_w, default_h) = terminal_size()
     let width = cfg.width ?? default_w
@@ -230,7 +230,11 @@ pub fn run_interactive(cfg: CliConfig) -> u8 needs { std.sys.Host, std.os.Libc }
     let camera = WORLD_CAMERA
     let pending_geo = Set.new<str>()
     let last_geo_flush = boot_start
-    let geo_provider = geo_provider_new()
+    let geo_cache_dir = geo_provider_new().cache_dir.clone()
+    let update_cache_path = default_update_cache_path()
+    let geo_busy = false
+    let origin_busy = false
+    let generation: u64 = 0
     let origin_due = false
     let trace_active = false
     let trace_started = boot_start
@@ -272,6 +276,15 @@ pub fn run_interactive(cfg: CliConfig) -> u8 needs { std.sys.Host, std.os.Libc }
     let ping_started = 0.0
     let ping_output = std.bytes.Bytes.new()
 
+    let net_shared = std.sync.Shared.new<NetWorker>(NetWorker {
+        jobs: std.sync.Channel.new<NetJob>(16),
+        results: std.sync.Channel.unbounded<NetResult>(),
+    })
+    let final_code: u8 = scope {
+    let worker_task: std.tasks.Task<(), std.tasks.NoError> = fork {
+        net_worker_loop(std.sync.Shared.share(net_shared), geo_cache_dir, update_cache_path)
+    }
+
     while !finished {
         let pending_sig = std.sys.Signals.try_recv(signal_watcher) catch {
             std.sys.IoError { .. } => std.Option<std.sys.Signal>.None,
@@ -295,6 +308,7 @@ pub fn run_interactive(cfg: CliConfig) -> u8 needs { std.sys.Host, std.os.Libc }
             ping_active = false
             ping_output.clear()
             trace_active = false
+            generation += 1
 
             let previous_origin = state.origin.clone()
             demo_active = false
@@ -661,6 +675,56 @@ pub fn run_interactive(cfg: CliConfig) -> u8 needs { std.sys.Host, std.os.Libc }
             let dt = min_f64(250.0, max_f64(0.0, now - last_tick))
             last_tick = now
 
+            // Apply results from the background network worker.
+            let draining = true
+            while draining {
+                match net_worker_next(net_shared) {
+                    .Some(result) => {
+                        match result {
+                            .Geo { generation: result_gen, items } => {
+                                geo_busy = false
+                                if result_gen == generation {
+                                    for geo in move items {
+                                        let geo_ip = geo.ip.clone()
+                                        apply_geo(mut state, geo_ip, geo, now)
+                                    }
+                                }
+                            }
+                            .Origin { generation: result_gen, geo } => {
+                                origin_busy = false
+                                if result_gen == generation {
+                                    match move geo {
+                                        .Some(origin_geo) => {
+                                            let next_origin = merge_origin_next(move node_from_geo(move origin_geo), state.origin.clone())
+                                            if next_origin.city is .Some(city) {
+                                                let cc = match next_origin.country_code {
+                                                    .Some(value) => value.clone(),
+                                                    .None => "",
+                                                }
+                                                let upper = std.text.ascii_upper_str(city)
+                                                add_log(mut state, .Geo, "ORIGIN  $upper $cc", now)
+                                            }
+                                            state.origin = .Some(next_origin)
+                                        }
+                                        .None => {}
+                                    }
+                                }
+                            }
+                            .Update { info } => {
+                                match move info {
+                                    .Some(value) => {
+                                        available_update = .Some(value.clone())
+                                        add_log(mut state, .Warn, "UPDATE ${value.latest} AVAILABLE // PRESS U", now)
+                                    }
+                                    .None => {}
+                                }
+                            }
+                        }
+                    }
+                    .None => draining = false,
+                }
+            }
+
             // Demo feed: one hop per ~460ms unless paused.
             if demo_active {
                 let mut_loops = true
@@ -691,42 +755,33 @@ pub fn run_interactive(cfg: CliConfig) -> u8 needs { std.sys.Host, std.os.Libc }
             }
 
             if now >= boot_start_clock + BOOT_MS {
-                // Fire the release check once after boot.
-                if !update_checked {
+                // Dispatch the daily release check once, when no geo work is in flight.
+                if !update_checked && !geo_busy && !origin_busy && pending_geo.len() == 0 && !origin_due {
                     update_checked = true
                     if !cfg.demo && cfg.update_check {
-                        if check_for_update(VERSION) is .Some(info) {
-                            available_update = .Some(info.clone())
-                            add_log(mut state, .Warn, "UPDATE ${info.latest} AVAILABLE // PRESS U", now)
-                        }
+                        let _sent = net_worker_send(net_shared, .CheckUpdate)
                     }
                 }
-                if origin_due {
+                if origin_due && !origin_busy {
                     origin_due = false
-                    if geo_locate_self(mut geo_provider) is .Some(origin_geo) {
-                        let next_origin = merge_origin_next(move node_from_geo(move origin_geo), state.origin.clone())
-                        if next_origin.city is .Some(city) {
-                            let cc = match next_origin.country_code {
-                                .Some(value) => value.clone(),
-                                .None => "",
-                            }
-                            let upper = std.text.ascii_upper_str(city)
-                            add_log(mut state, .Geo, "ORIGIN  $upper $cc", now)
-                        }
-                        state.origin = .Some(next_origin)
+                    origin_busy = true
+                    let sent = net_worker_send(net_shared, .LocateSelf { generation })
+                    if !sent {
+                        origin_busy = false
                     }
                 }
-                if cfg.geo && pending_geo.len() > 0 && (now - last_geo_flush > 650.0 || state.trace_complete) {
+                if cfg.geo && !geo_busy && pending_geo.len() > 0 && (now - last_geo_flush > 650.0 || state.trace_complete) {
                     let ips = Vec.with_capacity<str>(pending_geo.len())
                     for pair in pending_geo.items() {
                         ips.push(pair.clone())
                     }
                     pending_geo.clear()
-                    let geo_map = geo_lookup(mut geo_provider, ips)
-                    for pair in geo_map.entries() {
-                        apply_geo(mut state, pair.0, pair.1.clone(), now)
-                    }
+                    geo_busy = true
                     last_geo_flush = now
+                    let sent = net_worker_send(net_shared, .Lookup { generation, ips })
+                    if !sent {
+                        geo_busy = false
+                    }
                 }
                 if spike is .Some(sp) && sp.stage == .Sent && now - sp.started_at > SPIKE_SENT_MS {
                     spike = .None
@@ -746,7 +801,7 @@ pub fn run_interactive(cfg: CliConfig) -> u8 needs { std.sys.Host, std.os.Libc }
                     let idx = clamp_i64(state.reveal.floor().to_i64(), 0, stations_for_advance.len().to_i64() - 1)
                     state.active_hop = stations_for_advance[idx.to_u64()]
                 }
-                let geo_pending = cfg.geo && pending_geo.len() > 0
+                let geo_pending = cfg.geo && (pending_geo.len() > 0 || geo_busy)
                 if state.trace_complete
                     && !geo_pending
                     && state.reveal >= end - 1e-6
@@ -857,6 +912,12 @@ pub fn run_interactive(cfg: CliConfig) -> u8 needs { std.sys.Host, std.os.Libc }
     let _raw_stdin = std.os.into_raw(move stdin_fd)
     let _ = term_write("\x1b[?25h\x1b[?1049l")
 
+    std.sync.Shared.with<NetWorker, ()>(net_shared, |box: NetWorker| { box.jobs.close() })
+    std.tasks.Task.cancel(move worker_task)
+    exit_code
+    }
+    release_net_worker(net_shared)
+
     if apply_update_requested {
         let code = run_brew_update()
         if code == 0 {
@@ -868,5 +929,5 @@ pub fn run_interactive(cfg: CliConfig) -> u8 needs { std.sys.Host, std.os.Libc }
         std.sys.Stdio.eprintln("\ngoldeneye: update failed. Run `brew update && brew upgrade goldeneye-tracert` manually.")
         return 1
     }
-    exit_code
+    final_code
 }

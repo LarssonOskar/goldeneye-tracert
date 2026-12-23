@@ -18,6 +18,12 @@ The Blood build is feature-complete for the CLI described in the main README:
   new target, the Severnaya spike compose/sent overlay with a non-blocking
   ping check, update banner and the Homebrew update flow, plus SIGINT/SIGTERM
   restoration of the terminal.
+- Background network worker on `std.tasks` (`PoolTasks`): geolocation,
+  origin lookup and the release check run as queued jobs in a `fork`ed worker
+  with linear `Channel<NetJob>` / `Channel<NetResult>` wrapped in a shared
+  handle. Results are drained with `try_recv` each frame, stale results are
+  discarded by trace generation, and the worker is cancelled on quit or
+  retarget.
 - `--json` output (byte-identical field order/format to the Node CLI for the
   demo mission), `--once`, `--width`, `--height`, `--theme`, `--no-color`,
   `--no-geo`, `--beep`, `--max-hops`, `--protocol`, `--no-update-check`,
@@ -43,6 +49,7 @@ The Blood build is feature-complete for the CLI described in the main README:
 | `target.blood`, `keys.blood` | `src/target.ts`, `src/keys.ts` |
 | `json_output.blood` | `formatJson`-compatible mission output |
 | `interactive.blood` | interactive loop (keys, timers, trace streaming, camera, resize) |
+| `net_worker.blood` | `std.tasks` background worker for geo/origin/update jobs |
 | `cli.blood`, `main.blood` | CLI options, non-interactive paths, dispatch |
 | `land.blood` + `land_data.blood` | `src/land.ts` + `src/data/land.ts` |
 | `util.blood` | JS-compatible rounding, padding and formatting helpers |
@@ -117,13 +124,17 @@ pty-smoke.py   : pty-smoke: 4/4 passed
 npm test       : existing TypeScript suite 65/65 passed (unchanged)
 ```
 
-Live network checks were also exercised manually:
+Live network and worker checks were also exercised manually:
 
 - `example.com --once --json` against the fake traceroute with geo enabled:
   origin resolved through `ifconfig.co`, hop `62.119.252.49` resolved through
   `ip-api.com`, `GEO LOCK` / `ORIGIN` log entries written, cache populated.
 - Interactive launch against the fake traceroute refreshed
   `~/.cache/goldeneye-tracert/update.json` through the GitHub Releases API.
+- Interactive real trace with geo enabled against the fake traceroute kept a
+  steady 15 frames/second while origin + geo jobs ran in the worker,
+  applied `GEO LOCK` / `ORIGIN`, and exited in ~0.17 s when asked to quit while
+  a network job was in flight (worker cancelled and joined during scope exit).
 
 ## Measurements
 
@@ -141,8 +152,8 @@ Sizes:
 
 | Artifact | Size |
 | --- | ---: |
-| Blood release binary (full app, embedded mask, HTTP/TLS, links `libSystem`) | 2,243,670 B (2.14 MiB) |
-| Blood `--opt z` binary | 1,798,456 B (1.72 MiB) |
+| Blood release binary (full app, embedded mask, HTTP/TLS, links `libSystem`) | 2,310,326 B (2.20 MiB) |
+| Blood `--opt z` binary | 1,848,456 B (1.76 MiB) |
 | Node app npm tarball / unpacked source | 109 KB / 240 KB |
 | Node runtime install required by the app (Node 26.13.0 Homebrew) | ~77 MB |
 | Blood developer toolchain (`~/.blood/toolchains/v0.0.19`) | 212 MB |
@@ -154,12 +165,11 @@ most of the ~12 MB RSS; bit-packing it would drop RSS to a few MB.
 
 ## Known differences / caveats
 
-- **Synchronous network in the interactive loop:** map/overlay rendering is
-  responsive, but `geo_lookup` and the once-per-day `check_for_update` run
-  synchronously on the UI thread in this port (the Node CLI uses async
-  promises). A slow or offline network can therefore pause the animation
-  during lookups; `--no-geo` / `--no-update-check` avoid it. Moving those calls
-  to `std.tasks` workers is the main remaining follow-up.
+- **Single network worker:** geo lookup, origin lookup and update check share
+  one background `std.tasks` worker (one job at a time). The daily update
+  check is dispatched only when no geo/origin job is pending so it cannot
+  delay route lookups; multi-host concurrency is still sequential like
+  `ClientFetch`. A slow network never blocks rendering or input.
 - **TLS/crypto:** HTTP requests use `pkg/http` + `pkg/tls` from Blood 0.0.19.
   Blood's cryptography/TLS is explicitly early pre-alpha and unaudited; the
   Node app's HTTPS lookups use Node's TLS stack. Plain `ip-api.com` batch

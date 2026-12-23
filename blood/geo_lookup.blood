@@ -298,6 +298,11 @@ pub fn parse_ipify_ip(text: str) -> Option<str> {
     outcome
 }
 
+pub fn geo_provider_for_dir(dir: str) -> GeoProvider {
+    let file = std.path.join(dir, "geo.json")
+    GeoProvider { cache: Map.new<str, CacheEntry>(), loaded: false, cache_dir: dir.clone(), cache_path: file, last_request_at: 0.0 }
+}
+
 pub fn geo_provider_new() -> GeoProvider needs { std.sys.Env } {
     let base = match std.sys.Env.var("XDG_CACHE_HOME") {
         .Some(value) => value,
@@ -310,8 +315,7 @@ pub fn geo_provider_new() -> GeoProvider needs { std.sys.Env } {
         }
     }
     let dir = std.path.join(base, "goldeneye-tracert")
-    let file = std.path.join(dir, "geo.json")
-    GeoProvider { cache: Map.new<str, CacheEntry>(), loaded: false, cache_dir: dir, cache_path: file, last_request_at: 0.0 }
+    geo_provider_for_dir(dir)
 }
 
 fn parse_geo_cache(text: str) -> Option<Map<str, CacheEntry>> {
@@ -457,7 +461,7 @@ fn build_ip_array_body(ips: Vec<str>) -> str {
     out
 }
 
-fn geo_request_batch(mut provider: GeoProvider, ips: Vec<str>) -> Option<Vec<GeoResult>> needs { std.sys.Host } {
+fn geo_request_batch(mut provider: GeoProvider, ips: Vec<str>) -> Option<Vec<GeoResult>> needs { std.sys.Net, std.sys.Clock, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, std.sys.Dns, std.sys.Fs } {
     let wait = GEO_REQUEST_SPACING_MS - (now_ms() - provider.last_request_at)
     if wait > 0.0 {
         std.time.sleep(std.time.millis(wait.to_i64()))
@@ -479,7 +483,7 @@ fn geo_request_batch(mut provider: GeoProvider, ips: Vec<str>) -> Option<Vec<Geo
     }
 }
 
-fn geo_request_one(ip: str) -> Option<GeoResult> needs { std.sys.Host } {
+fn geo_request_one(ip: str) -> Option<GeoResult> needs { std.sys.Net, std.sys.Clock, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, std.sys.Dns, std.sys.Fs } {
     let url = "https://ipwho.is/${encode_uri_component(ip)}"
     let headers = Vec.new<HttpHeader>()
     match http_fetch("GET", url, headers, .None, 6500, false, false) {
@@ -497,7 +501,7 @@ fn geo_fallback_lookup(
     mut provider: GeoProvider,
     ips: Vec<str>,
     mut result: Map<str, GeoResult>,
-) needs { std.sys.Host, std.sys.Clock } {
+) needs { std.sys.Net, std.sys.Clock, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, std.sys.Dns, std.sys.Fs } {
     let offset: u64 = 0
     while offset < ips.len() {
         let end = min_u64(offset + 4, ips.len())
@@ -516,7 +520,7 @@ fn min_u64(a: u64, b: u64) -> u64 {
     if a < b { a } else { b }
 }
 
-pub fn geo_lookup(mut provider: GeoProvider, ips: Vec<str>) -> Map<str, GeoResult> needs { std.sys.Host } {
+pub fn geo_lookup(mut provider: GeoProvider, ips: Vec<str>) -> Map<str, GeoResult> needs { std.sys.Net, std.sys.Clock, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, std.sys.Dns, std.sys.Fs } {
     let wanted = Vec.with_capacity<str>(ips.len())
     let seen = Set.new<str>()
     for ip in ips {
@@ -580,7 +584,7 @@ pub fn geo_lookup(mut provider: GeoProvider, ips: Vec<str>) -> Map<str, GeoResul
     result
 }
 
-pub fn geo_locate_self(mut provider: GeoProvider) -> Option<GeoResult> needs { std.sys.Host } {
+pub fn geo_locate_self(mut provider: GeoProvider) -> Option<GeoResult> needs { std.sys.Net, std.sys.Clock, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, std.sys.Dns, std.sys.Fs } {
     let headers = Vec.new<HttpHeader>()
     match http_fetch("GET", "https://ifconfig.co/json", headers, .None, 6500, false, false) {
         .Some(resp) => {

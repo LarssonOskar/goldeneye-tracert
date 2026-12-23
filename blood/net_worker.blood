@@ -1,0 +1,96 @@
+namespace goldeneye
+
+pub enum NetJob {
+    Lookup { generation: u64, ips: Vec<str> }
+    LocateSelf { generation: u64 }
+    CheckUpdate
+}
+
+pub enum NetResult {
+    Geo { generation: u64, items: Vec<GeoResult> }
+    Origin { generation: u64, geo: Option<GeoResult> }
+    Update { info: Option<UpdateInfo> }
+}
+
+pub struct NetWorker {
+    pub jobs: std.sync.Channel<NetJob>,
+    pub results: std.sync.Channel<NetResult>,
+}
+
+pub fn release_net_worker(move handle: std.sync.Shared<NetWorker>) {
+    std.sync.Shared.release_with<NetWorker>(move handle, |move box: NetWorker| {
+        box.jobs.close_drain(|move _job: NetJob| {})
+        box.results.close_drain(|move _result: NetResult| {})
+    })
+}
+
+pub fn net_worker_send(handle: std.sync.Shared<NetWorker>, job: NetJob) -> bool {
+    std.sync.Shared.with<NetWorker, bool>(handle, |box: NetWorker| {
+        match box.jobs.try_send(job.clone()) {
+            .Ok(_) => true,
+            .Err(_) => false,
+        }
+    })
+}
+
+pub fn net_worker_next(handle: std.sync.Shared<NetWorker>) -> Option<NetResult> {
+    std.sync.Shared.with<NetWorker, Option<NetResult>>(handle, |box: NetWorker| {
+        match box.results.try_recv() {
+            .Ok(value) => .Some(value),
+            .Err(_) => .None,
+        }
+    })
+}
+
+fn net_worker_recv(box: NetWorker) -> Option<NetJob> {
+    let outcome: Option<NetJob> = try {
+        let job = box.jobs.recv()?
+        .Some(job)
+    } catch {
+        std.sync.ChannelClosed { .. } => .None,
+    }
+    outcome
+}
+
+fn net_worker_send_result(handle: std.sync.Shared<NetWorker>, result: NetResult) -> bool {
+    std.sync.Shared.with<NetWorker, bool>(handle, |box: NetWorker| {
+        match box.results.try_send(result.clone()) {
+            .Ok(_) => true,
+            .Err(_) => false,
+        }
+    })
+}
+
+pub fn net_worker_loop(
+    move handle: std.sync.Shared<NetWorker>,
+    cache_dir: str,
+    update_cache_path: str,
+) needs { std.sys.Net, std.sys.Clock, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, std.sys.Dns, std.sys.Fs } {
+    let provider = geo_provider_for_dir(cache_dir)
+    loop {
+        let job = std.sync.Shared.with<NetWorker, Option<NetJob>>(handle, |box: NetWorker| net_worker_recv(box))
+        match move job {
+            .Some(value) => match move value {
+                .Lookup { generation, ips } => {
+                    let geo_map = geo_lookup(mut provider, ips)
+                    let entries = geo_map.entries()
+                    let items = Vec.with_capacity<GeoResult>(entries.len())
+                    for index in 0..entries.len() {
+                        items.push(entries[index].1.clone())
+                    }
+                    let _sent = net_worker_send_result(handle, .Geo { generation, items })
+                }
+                .LocateSelf { generation } => {
+                    let geo = geo_locate_self(mut provider)
+                    let _sent = net_worker_send_result(handle, .Origin { generation, geo })
+                }
+                .CheckUpdate => {
+                    let info = check_for_update_with_path(VERSION, update_cache_path)
+                    let _sent = net_worker_send_result(handle, .Update { info })
+                }
+            }
+            .None => break,
+        }
+    }
+    release_net_worker(move handle)
+}

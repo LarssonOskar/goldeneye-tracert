@@ -179,9 +179,8 @@ fn is_numeric_version(value: str) -> bool {
     true
 }
 
-pub fn check_for_update(current_version: str) -> Option<UpdateInfo> needs { std.sys.Host } {
+pub fn check_for_update_with_path(current_version: str, cache_path: str) -> Option<UpdateInfo> needs { std.sys.Net, std.sys.Clock, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, std.sys.Dns, std.sys.Fs } {
     let now = now_ms()
-    let cache_path = default_update_cache_path()
     let cached = read_update_cache(cache_path)
     if cached is .Some(value) {
         if now - value.checked_at < UPDATE_CACHE_TTL_MS {
@@ -286,4 +285,9 @@ pub fn run_brew_update() -> u8 needs { std.sys.Process } {
         }
     }
     0
+}
+
+pub fn check_for_update(current_version: str) -> Option<UpdateInfo> needs { std.sys.Host } {
+    let path = default_update_cache_path()
+    check_for_update_with_path(current_version, path)
 }

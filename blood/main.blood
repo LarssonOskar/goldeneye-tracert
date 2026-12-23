@@ -315,7 +315,9 @@ pub fn main() -> u8 needs { std.sys.Host, std.os.Libc } {
         && std.sys.Stdio.is_tty(1)
 
     if interactive {
-        return run_interactive(cfg)
+        return provide { std.tasks.Tasks = std.tasks.PoolTasks } {
+            run_interactive(cfg)
+        }
     }
 
     let now_value: f64 = match cfg.now_opt {

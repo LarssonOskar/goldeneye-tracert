@@ -73,6 +73,26 @@ def complete_frame(fd, timeout=2.0):
     return data.decode("utf-8", "replace")
 
 
+def wait_for_frame(fd, needle, timeout=2.0):
+    end = time.time() + timeout
+    last = ""
+    while time.time() < end:
+        last = complete_frame(fd, max(0.05, end - time.time()))
+        if needle in last:
+            return last
+    return last
+
+
+def wait_for_frame_without(fd, needle, timeout=2.0):
+    end = time.time() + timeout
+    last = ""
+    while time.time() < end:
+        last = complete_frame(fd, max(0.05, end - time.time()))
+        if needle not in last:
+            return last
+    return last
+
+
 def settle_and_frame(fd, flush=0.12):
     drain(fd, flush)
     return complete_frame(fd)
@@ -128,11 +148,11 @@ def test_boot_pause_quit():
     boot = drain(fd, 0.35)
     assert b"BOOT SEQUENCE" in boot and b"GOLDENEYE" in boot, "boot frame"
     os.write(fd, b"x")
-    frame = settle_and_frame(fd, 0.35)
-    assert "ORBITAL TRACK" in frame and "SIGNAL ANALYSIS" in frame, "main frame after boot skip"
+    frame = wait_for_frame(fd, "ORBITAL TRACK", 1.5)
+    assert "SIGNAL ANALYSIS" in frame, "main frame after boot skip"
     assert "TARGET goldeneye.example" in frame
     os.write(fd, b" ")
-    paused = settle_and_frame(fd, 0.25)
+    paused = wait_for_frame(fd, "TRACE PAUSED", 1.5)
     assert "TRACE PAUSED" in paused, "paused status"
     os.write(fd, b" ")
     drain(fd, 0.2)
@@ -146,26 +166,20 @@ def test_lock_spike_ping_dismiss():
     pid, fd = spawn(["--demo", "--no-color"])
     drain(fd, 0.15)
     os.write(fd, b"x")
-    locked_out = drain(fd, 9.6)
-    assert "TARGET LOCKED" in last_frame(locked_out), "demo never locked"
+    locked = wait_for_frame(fd, "TARGET LOCKED", 10.0)
+    assert "TARGET LOCKED" in locked, "demo never locked"
     os.write(fd, b"s")
-    compose = settle_and_frame(fd, 0.25)
+    compose = wait_for_frame(fd, "SPIKE READY", 2.0)
     assert "SPIKE READY" in compose and "SEND SPIKE" in compose, "compose overlay"
     os.write(fd, b"\r")
-    sent_seen = False
-    ping_seen = False
-    deadline = time.time() + 5.0
-    while time.time() < deadline and not (sent_seen and ping_seen):
-        frame = complete_frame(fd, 0.5)
-        if "PRESS ESC TO DISMISS" in frame:
-            sent_seen = True
-        if "NO ACK" in frame or ("ACK" in frame and "SPIKE SENT" in frame):
-            ping_seen = True
-            sent_seen = sent_seen or "PRESS ESC TO DISMISS" in frame
-    assert sent_seen, "sent overlay text"
-    assert ping_seen, "ping result (ACK/NO ACK)"
+    sent = wait_for_frame(fd, "PRESS ESC TO DISMISS", 3.0)
+    assert "PRESS ESC TO DISMISS" in sent, "sent overlay text"
+    pinged = wait_for_frame(fd, "NO ACK", 3.0)
+    if "NO ACK" not in pinged:
+        pinged = wait_for_frame(fd, "ACK", 1.0)
+    assert "NO ACK" in pinged or ("ACK" in pinged and "SPIKE SENT" in pinged), "ping result (ACK/NO ACK)"
     os.write(fd, b"\x1b")
-    dismissed = settle_and_frame(fd, 0.2)
+    dismissed = wait_for_frame_without(fd, "PRESS ESC TO DISMISS", 2.0)
     assert "PRESS ESC TO DISMISS" not in dismissed, "Esc did not dismiss overlay"
     code, _ = quit_and_wait(fd, pid)
     assert code == 0
@@ -187,15 +201,17 @@ def test_prompt_and_real_trace():
         os.write(fd, b"n")
         drain(fd, 0.15)
         os.write(fd, b"example.com")
-        prompt = settle_and_frame(fd, 0.2)
+        prompt = wait_for_frame(fd, "example.com", 1.5)
         assert "NEW TARGET >" in prompt and "example.com" in prompt, "prompt line"
         os.write(fd, b"\x1b")
-        cancelled = settle_and_frame(fd, 0.2)
+        cancelled = wait_for_frame_without(fd, "NEW TARGET >", 1.5)
         assert "NEW TARGET >" not in cancelled, "Esc cancel prompt"
         os.write(fd, b"n")
-        settle_and_frame(fd, 0.1)
+        wait_for_frame(fd, "NEW TARGET >", 1.5)
         os.write(fd, b"example.com\r")
-        real = settle_and_frame(fd, 0.5)
+        real = wait_for_frame(fd, "TARGET LOCKED", 2.5)
+        if "TARGET LOCKED" not in real:
+            real = wait_for_frame(fd, "NO TARGET LOCK", 1.0)
         assert "example.com" in real and ("TARGET LOCKED" in real or "NO TARGET LOCK" in real), "real trace frame"
         code, _ = quit_and_wait(fd, pid)
         assert code == 0

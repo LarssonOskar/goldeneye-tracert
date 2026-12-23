@@ -18,7 +18,7 @@ priv fn http_fetch(
     timeout_ms: u64,
     allow_http: bool,
     allow_private: bool,
-) -> Option<HttpResponse> needs { std.sys.Host } {
+) -> Option<HttpResponse> needs { std.sys.Net, std.sys.Clock, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, std.sys.Dns } {
     let req = if method == "POST" {
         http.ClientRequest.post(url)
     } else {
