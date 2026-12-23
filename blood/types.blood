@@ -30,6 +30,7 @@ pub struct NodeInfo {
     pub lon: Option<f64> = .None
     pub reply_count: Option<u64> = .None
     pub alternates: Vec<AlternateNode> = []
+    pub alternates_present: bool = false
 }
 
 pub struct LogLine {
@@ -242,6 +243,7 @@ pub fn demo_mission() -> MissionState {
         asn: .Some("AS1200"),
         reply_count: .Some(2),
         alternates,
+        alternates_present: true,
     })
     hops.push(NodeInfo {
         ttl: .Some(5),

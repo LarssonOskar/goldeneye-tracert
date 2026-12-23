@@ -1,65 +1,60 @@
-# GoldenEye Tracert — Blood proof of concept
+# GoldenEye Tracert — Blood rewrite
 
-A native Blood 0.0.19 port of the `--demo --once` frame renderer, built to
-answer two questions with measurements instead of guesses:
+A native Blood 0.0.19 port of GoldenEye Tracert. The TypeScript CLI stays in
+the repository next to it so both implementations can be built, tested and
+benchmarked side by side.
 
-1. Can the terminal renderer be rewritten in Blood?
-2. Can it be benchmarked fairly against the existing TypeScript CLI?
+The Blood build is feature-complete for the CLI described in the main README:
 
-The answer to both is yes. This proof of concept renders the deterministic
-demo mission idempotently from the same inputs as the TypeScript renderer and
-is byte-for-byte identical to it across golden frames and a randomized sweep.
-
-## Scope
-
-Implemented:
-
-- Demo mission (`demo_mission`) with the same nodes, logs, alternates and
-  geodata as `src/demo.ts`.
-- Great-circle math, camera fitting, projection, terrain sampling from the
-  embedded Natural Earth mask (base64 + gzip decoded in 6–8 ms), braille
-  canvas, route/branch drawing, labels and reticle, header, dashboard, event
-  log, footer, themes (`gold`, `green`, `ice`) and ANSI truecolor output.
-- CLI flags used by the demo frame path: `--demo`, `--once`, `--width`,
-  `--height`, `--theme`, `--no-color`, plus `--no-geo`, `--no-update-check`,
-  `--beep`, `--max-hops`, `--protocol` accepted for compatibility.
-  `--help` and `--version` are supported.
-- Color rules match the Node CLI: `--no-color`, `NO_COLOR` (even when empty),
-  `FORCE_COLOR=1` and TTY detection.
-- Default `120x40` frame when stdout is not a TTY and no size flags are given.
-- `--now <ms>` hidden flag: fixes the clock for deterministic golden tests
-  (the TypeScript `renderFrame` takes `now` directly; the Node CLI does not
-  expose it).
-
-Not implemented in this proof of concept (next steps):
-
-- Interactive TUI loop (raw mode keys, boot sequence, camera smoothing,
-  pause/retrace/new-target, spike overlay, update prompt).
-- Real trace runner (`traceroute`/`tracert` parsing, ping), geolocation
-  lookups, update check, `--json`, `--update` / Homebrew flow.
-- Windows packaging; only macOS 15+ arm64 was built and measured here.
+- Real system traces (`traceroute` / `tracert`) with streaming hop parsing,
+  multi-line ECMP blocks, protocol selection (`icmp`/`udp`), IPv6, timeouts
+  and abort handling.
+- Geolocation through `ip-api.com` (batched HTTP, with `ipwho.is` fallback),
+  origin lookup via `ifconfig.co` / `api.ipify.org`, seven-day disk cache,
+  RFC1918/loopback filtering, and all `GEO LOCK` / `ORIGIN` event logs.
+- Full interactive TUI: boot sequence, demo feed, adaptive camera with
+  exponential smoothing, braille terrain/route/reticle rendering, themes,
+  event log, retrying, pausing, theme cycling, resize polling, prompts for a
+  new target, the Severnaya spike compose/sent overlay with a non-blocking
+  ping check, update banner and the Homebrew update flow, plus SIGINT/SIGTERM
+  restoration of the terminal.
+- `--json` output (byte-identical field order/format to the Node CLI for the
+  demo mission), `--once`, `--width`, `--height`, `--theme`, `--no-color`,
+  `--no-geo`, `--beep`, `--max-hops`, `--protocol`, `--no-update-check`,
+  `--update`, `--help`, `--version`.
+- Daily GitHub release check with `~/.cache/goldeneye-tracert/update.json`.
+- Test hooks: hidden `--now <ms>` fixes the frame clock; hidden
+  `--snapshot <name>` renders deterministic interactive-overlay frames for the
+  golden checks.
 
 ## Layout
 
-| File | Mirrors |
+| File | Mirrors / role |
 | --- | --- |
 | `types.blood` | `src/types.ts`, `src/demo.ts` |
-| `geo.blood` | `src/geo.ts` |
-| `map.blood` | `src/map.ts` |
-| `camera.blood` | `src/camera.ts` |
-| `theme.blood` | `src/theme.ts` |
-| `screen.blood` | `src/render/screen.ts` |
-| `braille.blood` | `src/render/braille.ts` |
-| `frame.blood` | `src/render/frame.ts` |
+| `mission.blood` | mission state helpers (`addHop`, `applyGeo`, logs, reachability) |
+| `geo.blood`, `map.blood`, `camera.blood` | `src/geo.ts`, `src/map.ts`, `src/camera.ts` |
+| `theme.blood`, `screen.blood`, `braille.blood` | theme, screen and braille canvas |
+| `frame.blood` | `src/render/frame.ts` (including prompt, spike and update overlays) |
+| `boot.blood` | `src/render/boot.ts` |
+| `traceroute.blood`, `runner.blood` | `src/traceroute.ts`, `src/runner.ts`, `src/ping.ts` |
+| `geo_lookup.blood`, `net.blood`, `json.blood` | `src/geo-lookup.ts` + HTTP/TLS via `pkg/http` |
+| `update.blood` | `src/update.ts` + `src/runner` brew steps |
+| `target.blood`, `keys.blood` | `src/target.ts`, `src/keys.ts` |
+| `json_output.blood` | `formatJson`-compatible mission output |
+| `interactive.blood` | interactive loop (keys, timers, trace streaming, camera, resize) |
+| `cli.blood`, `main.blood` | CLI options, non-interactive paths, dispatch |
 | `land.blood` + `land_data.blood` | `src/land.ts` + `src/data/land.ts` |
 | `util.blood` | JS-compatible rounding, padding and formatting helpers |
-| `main.blood` | `--demo --once` CLI path |
-| `poc_tests.blood` | Blood unit/render smoke tests |
-| `verify.mjs` | Golden-frame comparison + randomized parity sweep |
-| `bench.mjs` | Wall-time / RSS / binary-size benchmark |
+| `poc_tests.blood`, `parsing_tests.blood`, `runner_tests.blood`, `update_tests.blood` | Blood unit/integration tests |
+| `verify.mjs` | Golden-frame comparison, CLI parity checks and randomized sweep |
+| `bench.mjs` | Wall-time / RSS / binary-size benchmark against the Node CLI |
+| `pty-smoke.py` | PTY-driven interactive smoke test (boot, keys, spike, prompts, SIGTERM) |
+| `sync-land.mjs` | Regenerates `land_data.blood` from `src/data/land.ts` |
+| `snapshot.blood` | Render fixtures used by `--snapshot` golden checks |
 
-`land_data.blood` is generated from `src/data/land.ts` (base64 string copied
-verbatim); regenerate it if the land mask changes.
+`land_data.blood` is generated from `src/data/land.ts`; run `node sync-land.mjs`
+if the mask changes.
 
 ## Run it
 
@@ -68,83 +63,123 @@ export PATH="$HOME/.blood/bin:$PATH"
 cd blood
 
 blood check .
-blood test .
+blood test .                          # 20 tests
 blood build . -o .build/goldeneye --release
 
 ./.build/goldeneye --demo --once --width 132 --height 44 --no-color
+./.build/goldeneye --demo
+./.build/goldeneye example.com --json --no-geo
+./.build/goldeneye --version
 ```
 
-Developer tools (Node 22.18+ needed for the reference renderer):
+Developer checks (Node 22.18+ is needed for the TypeScript reference):
 
 ```sh
-node verify.mjs              # 17 golden checks
+node verify.mjs              # 25 golden frames + default size, --width=, NO_COLOR, JSON checks (30 total)
 node verify.mjs --sweep      # + 500 randomized frames across sizes/themes/clocks/colors
 node verify.mjs --update     # regenerate testdata/*.golden from the TypeScript renderer
 node bench.mjs --runs 15     # median wall time and peak RSS, Node CLI vs Blood binary
+python3 pty-smoke.py         # 4 PTY scenarios (boot/pause/quit, spike/ping, prompt/real trace, SIGTERM)
 ```
 
 The binary can also be built with `--opt z` (smaller, slightly slower):
-
-```sh
-blood build . -o .build/goldeneye-z --release --opt z
-BLOOD_BIN=.build/goldeneye-z node bench.mjs
-```
+`blood build . -o .build/goldeneye-z --release --opt z`.
 
 ## Verification
 
-`node verify.mjs` checks 13 golden frames (fixed `--now`, both compact and
-full layouts, all three themes, color and no-color), the default pipe size,
-the `--width=N` argument form, and `NO_COLOR` / `FORCE_COLOR` precedence.
-`--sweep` additionally compares 500 pseudo-random combinations of 18 widths
-(40–200), 10 heights (16–50), 3 themes, 6 clock values and color on/off
-against the TypeScript `renderFrame` in the same Node process.
+`node verify.mjs` checks:
 
-Result on this machine (Blood 0.0.19, macOS arm64):
+- 13 base golden frames: compact and full layouts, 3 themes, color and
+  no-color, several fixed clocks (reticle pulse / cursor blink).
+- 12 interactive-overlay golden frames: three boot-sequence stages, new-target
+  prompt at full and compact widths, spike compose (early, mid-wave, complete),
+  sent-waiting / sent-ACK / sent-NO-ACK, and the update notice.
+- Default 120×40 pipe frame, `--width=132` argument form, `NO_COLOR` (empty
+  and `1`) precedence, and `--demo --json` deep-equality with the Node CLI
+  (with `generatedAt` masked).
+
+`--sweep` adds 500 randomized combinations of 18 widths (40–200), 10 heights
+(16–50), 3 themes, 6 clock values and color on/off against the TypeScript
+`renderFrame` in the same Node process.
+
+`pty-smoke.py` drives the built binary through a real pseudo-terminal and
+checks boot skip, frame rendering, pause, demo lock, spike compose/sent/ping,
+Esc dismissal, new-target prompt editing/cancel, a real trace using a fake
+`traceroute` on `PATH`, clean terminal restore and SIGTERM restoration.
+
+Results on this machine (Blood 0.0.19, macOS arm64):
 
 ```text
-golden: 17/17 checks identical
-sweep: 500/500 frames identical (3 themes, 18 widths, 10 heights)
+blood test .   : 20/20 passed
+verify.mjs     : golden: 30/30 checks identical
+verify --sweep : sweep: 500/500 frames identical (3 themes, 18 widths, 10 heights)
+pty-smoke.py   : pty-smoke: 4/4 passed
+npm test       : existing TypeScript suite 65/65 passed (unchanged)
 ```
+
+Live network checks were also exercised manually:
+
+- `example.com --once --json` against the fake traceroute with geo enabled:
+  origin resolved through `ifconfig.co`, hop `62.119.252.49` resolved through
+  `ip-api.com`, `GEO LOCK` / `ORIGIN` log entries written, cache populated.
+- Interactive launch against the fake traceroute refreshed
+  `~/.cache/goldeneye-tracert/update.json` through the GitHub Releases API.
 
 ## Measurements
 
 Apple M2 Pro, macOS arm64, Node 26.13.0, Blood 0.0.19, release build.
-Median of 15 runs (`bench.mjs`); wall time includes spawning the process.
+Median of 15 runs from `bench.mjs` (wall time includes spawning the process).
 
 | Case | Node wall ms | Node RSS MB | Blood wall ms | Blood RSS MB | Speedup | RSS ratio |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| `--version` | 657.7 | 84.7 | 10.1 | 1.6 | 65.2x | 52.1x |
-| `--demo --once 120x40` | 827.0 | 118.3 | 14.0 | 11.0 | 59.1x | 10.7x |
-| `--demo --once 132x44` | 859.8 | 118.2 | 21.5 | 11.1 | 40.0x | 10.7x |
-| `--demo --once 132x44 color` | 790.4 | 118.1 | 21.3 | 11.1 | 37.1x | 10.7x |
+| `--version` | 730.7 | 84.5 | 10.2 | 1.9 | 71.4× | 44.7× |
+| `--demo --once 120x40` | 828.8 | 118.4 | 25.6 | 11.8 | 32.3× | 10.0× |
+| `--demo --once 132x44` | 777.1 | 118.4 | 24.1 | 11.9 | 32.3× | 9.9× |
+| `--demo --once 132x44 color` | 857.2 | 118.5 | 24.2 | 11.9 | 35.4× | 10.0× |
 
 Sizes:
 
 | Artifact | Size |
 | --- | ---: |
-| Blood release binary (embedded land mask, links only `libSystem`) | 532,918 B (520.4 KiB) |
-| Blood `--opt z` binary | 450,280 B |
-| Blood dev binary | 1,235,882 B |
+| Blood release binary (full app, embedded mask, HTTP/TLS, links `libSystem`) | 2,243,670 B (2.14 MiB) |
+| Blood `--opt z` binary | 1,798,456 B (1.72 MiB) |
 | Node app npm tarball / unpacked source | 109 KB / 240 KB |
 | Node runtime install required by the app (Node 26.13.0 Homebrew) | ~77 MB |
 | Blood developer toolchain (`~/.blood/toolchains/v0.0.19`) | 212 MB |
 
-Notes:
+The demo-only Blood POC was 520 KiB; adding `pkg/http` + `pkg/tls` (HTTPS
+geolocation, update check) brings the full binary to 2.14 MiB while staying
+~35× smaller than the installed Node runtime. The 9.3 MB land mask makes up
+most of the ~12 MB RSS; bit-packing it would drop RSS to a few MB.
 
-- The Blood binary embeds the compressed land mask (~82 KB base64) and
-  decompresses the 9.3 MB mask at startup in ~6–8 ms; that dominates its
-  process RSS (~11 MB, of which ~9.3 MB is the mask). Bit-packing the mask
-  would drop RSS to a few MB.
-- `--opt z` saves ~80 KB but is slower; the default release build is the
-  recommended default.
-- The Node figure is the full current CLI; the Blood figure is the POC that
-  only implements `--demo --once`. Both execute the same frame-rendering work
-  and produce byte-identical frames.
-- This is still a pre-alpha language/toolchain (`0.0.19`). The remaining
-  runtime features (process streaming, raw TTY input, HTTP/TLS geolocation)
-  map to `std.sys.Process`, `std.sys.Tty` + `std.os.poll_batch`, and
-  `pkg/http` + `pkg/http.tls`, but TLS/crypto is unaudited in Blood and needs
-  an explicit decision before porting the HTTPS lookups.
+## Known differences / caveats
+
+- **Synchronous network in the interactive loop:** map/overlay rendering is
+  responsive, but `geo_lookup` and the once-per-day `check_for_update` run
+  synchronously on the UI thread in this port (the Node CLI uses async
+  promises). A slow or offline network can therefore pause the animation
+  during lookups; `--no-geo` / `--no-update-check` avoid it. Moving those calls
+  to `std.tasks` workers is the main remaining follow-up.
+- **TLS/crypto:** HTTP requests use `pkg/http` + `pkg/tls` from Blood 0.0.19.
+  Blood's cryptography/TLS is explicitly early pre-alpha and unaudited; the
+  Node app's HTTPS lookups use Node's TLS stack. Plain `ip-api.com` batch
+  lookups use HTTP in both.
+- **Spike ping:** the ping child is polled non-blockingly so the overlay
+  animates; it is spawned with a 2000 ms budget and resolves to `NO ACK` on
+  timeout, matching the Node overlay's behaviour.
+- **Resize:** the Node CLI listens for terminal resize events; the Blood port
+  polls `Tty.winsize` each frame and updates dimensions on change.
+- **Platforms:** built and tested on macOS 15+ arm64. Blood also targets Linux
+  x86-64-v3 / arm64 and has experimental Windows support; Windows (`tracert`)
+  and Linux were not run here. macOS 15+ arm64 is a Blood platform
+  requirement (Intel macOS is cross-compile only).
+- **Test hooks:** `--now` and `--snapshot` are extra hidden flags for
+  deterministic golden checks; they do not affect normal CLI behaviour.
+- **Help text:** updated to say "Native Blood build (0.0.19)" instead of the
+  Node runtime requirement.
+- `--update` still drives Homebrew (`brew update && brew upgrade
+  goldeneye-tracert`); packaging a native Blood binary into the Homebrew
+  formula is outside this worktree.
 
 ## Compatibility details worth knowing
 
@@ -160,3 +195,5 @@ behaviors rather than "improving" them:
   coordinates/rtts match `toFixed(1|2)` byte-for-byte.
 - Escapes are emitted in the same order as `Screen.lines`: background first,
   then foreground, reset at end of line only when needed.
+- JSON field order, 2-space indentation, number formatting and enum strings
+  match the Node `formatJson` output for the demo mission.

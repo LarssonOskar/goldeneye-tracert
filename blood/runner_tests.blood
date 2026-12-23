@@ -1,0 +1,51 @@
+namespace goldeneye
+
+test "builds platform traceroute arguments" {
+    let icmp = build_traceroute_args("example.com", 30, false, .Icmp)
+    assert icmp.contains("-I")
+    assert icmp.contains("-q") && icmp.contains("3")
+    let udp = build_traceroute_args("example.com", 30, false, .Udp)
+    assert !udp.contains("-I")
+    let windows = build_traceroute_args("example.com", 30, true, .Icmp)
+    assert !windows.contains("-I")
+    assert windows.contains("-h")
+    let v6 = build_traceroute_args("2001:db8::1", 30, false, .Udp)
+    assert v6.contains("-6")
+}
+
+test "runs a trace against a fixture and parses headers and ECMP replies" {
+    provide { std.sys.Host } {
+    let result = run_trace_sync_with_command("example.com", 8, .Udp, "testdata/fake-traceroute.sh")
+    assert result.error.is_none()
+    let header = result.header ?? return
+    assert header.ip == "203.0.113.7"
+    assert header.target == "example.com"
+    assert header.max_hops == 8
+    assert result.hops.len() == 4
+    assert result.hops[1].timed_out
+    assert (result.hops[3].ip ?? "") == "62.119.252.49"
+    assert result.hops[3].replies.len() == 2
+    }
+}
+
+test "streams trace output from chunks" {
+    let acc = TraceAccumulator.new()
+    let events = Vec.with_capacity<TraceEvent>(4)
+    let chunk1 = std.bytes.Bytes.new()
+    chunk1.push_str("traceroute to example.com (203.0.113.7), 8 hops max, 40 byte packets\n 1  192.168.1.1  1.2 ms\n 2  *\n")
+    for event in acc.feed_stdout(chunk1.view_of()) {
+        events.push(event.clone())
+    }
+    let chunk2 = std.bytes.Bytes.new()
+    chunk2.push_str(" 3  203.0.113.7  9.8 ms\n")
+    for event in acc.feed_stdout(chunk2.view_of()) {
+        events.push(event.clone())
+    }
+    let last = acc.finish()
+    for event in move last {
+        events.push(event)
+    }
+    assert events.len() == 4
+    assert acc.hops.len() == 3
+    assert (acc.header ?? return).ip == "203.0.113.7"
+}

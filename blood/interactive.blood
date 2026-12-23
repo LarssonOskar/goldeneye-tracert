@@ -1,0 +1,872 @@
+namespace goldeneye
+
+fn term_write(text: str) -> bool needs { std.sys.Stdio } {
+    let ok: bool = try {
+        std.sys.Stdio.write_out(text)?
+        true
+    } catch {
+        std.sys.IoError { .. } => false,
+    }
+    ok
+}
+
+fn restore_tty_mode(fd: std.os.Fd, mode: std.sys.TtyMode) -> bool needs { std.sys.Tty } {
+    let ok: bool = try {
+        std.sys.Tty.restore(fd, mode)?
+        true
+    } catch {
+        std.sys.IoError { .. } => false,
+    }
+    ok
+}
+
+fn close_signal_watcher(move watcher: std.sys.SignalWatcher) -> bool needs { std.sys.Signals } {
+    let ok: bool = try {
+        std.sys.Signals.close(move watcher)?
+        true
+    } catch {
+        std.sys.IoError { .. } => false,
+    }
+    ok
+}
+
+const BOOT_MS: f64 = 2100.0
+const FRAME_MS: f64 = 66.0
+const SPIKE_SENT_MS: f64 = 5000.0
+
+fn theme_at(index: i64) -> ThemeName {
+    if index == 1 {
+        .Green
+    } else if index == 2 {
+        .Ice
+    } else {
+        .Gold
+    }
+}
+
+fn theme_index_of(theme: ThemeName) -> i64 {
+    match theme {
+        .Gold => 0,
+        .Green => 1,
+        .Ice => 2,
+    }
+}
+
+fn stdin_readable(timeout_ms: i32) -> bool needs { std.os.Libc } {
+    let batch = std.os.poll_batch(0, 1)
+    let n = std.os.Libc.poll(mut batch, std.ffi.CNfds.from_u64(1), timeout_ms) catch {
+        std.os.Errno { .. } => return false,
+    }
+    if n <= 0 {
+        return false
+    }
+    (batch.items[0].revents & 1) != 0 || (batch.items[0].revents & 8) != 0 || (batch.items[0].revents & 16) != 0
+}
+
+fn read_stdin_text() -> str needs { std.sys.Stdio } {
+    let bytes = std.bytes.Bytes.with_capacity(4096)
+    let n = std.sys.Stdio.read_in(mut bytes) catch { std.sys.IoError { .. } => 0 }
+    if n == 0 {
+        return ""
+    }
+    std.text.from_utf8_lossy(bytes.view_of())
+}
+
+fn terminal_winsize_pair() -> Option<(i64, i64)> needs { std.sys.Tty } {
+    let fd = std.os.from_raw(1)
+    let ws = try { std.sys.Tty.winsize(fd)? } catch {
+        std.sys.IoError { .. } => {
+            let _raw_fd = std.os.into_raw(move fd)
+            return .None
+        }
+    }
+    let _raw_fd = std.os.into_raw(move fd)
+    if ws.cols > 0 && ws.rows > 0 {
+        .Some((ws.cols.to_i64(), ws.rows.to_i64()))
+    } else {
+        .None
+    }
+}
+
+fn trace_program_for_host() -> str {
+    if std.os.target() == .Windows { "tracert" } else { "traceroute" }
+}
+
+fn spawn_trace_stream(
+    target: str,
+    max_hops: u64,
+    protocol: TraceProtocol,
+) -> Result<std.sys.IoChild, str> needs { std.sys.Process } {
+    let windows = std.os.target() == .Windows
+    let program = trace_program_for_host()
+    let cmd = trace_command(program, build_traceroute_args(target, max_hops, windows, protocol))
+    let child = std.sys.spawn_io(cmd, std.sys.SpawnOptions.piped()) catch {
+        std.sys.IoError { kind: std.sys.IoKind.NotFound, .. } => {
+            return .Err("Could not find \"$program\". Install traceroute or run with --demo to preview the interface.")
+        }
+        std.sys.IoError { .. } => return .Err("Could not start $program."),
+    }
+    child.close_stdin()
+    .Ok(child)
+}
+
+fn spawn_ping_stream(target: str, timeout_ms: u64) -> Result<std.sys.IoChild, str> needs { std.sys.Process } {
+    let args = build_ping_args(target, timeout_ms, host_platform())
+    let cmd = trace_command("ping", args)
+    let child = std.sys.spawn_io(cmd, std.sys.SpawnOptions.piped()) catch {
+        std.sys.IoError { .. } => return .Err("ping failed"),
+    }
+    child.close_stdin()
+    .Ok(child)
+}
+
+fn with_spike_ping(current: Option<SpikeOverlayState>, ping: SpikePing) -> Option<SpikeOverlayState> {
+    match current {
+        .Some(sp) => {
+            if sp.stage == .Sent {
+                .Some(SpikeOverlayState {
+                    stage: .Sent,
+                    started_at: sp.started_at,
+                    target: sp.target.clone(),
+                    ping: .Some(ping),
+                })
+            } else {
+                .Some(sp.clone())
+            }
+        }
+        .None => .None,
+    }
+}
+
+fn merge_origin_next(move next: NodeInfo, old: Option<NodeInfo>) -> NodeInfo {
+    if old is .Some(prev) {
+        if next.city.is_none() {
+            next.city = prev.city.clone()
+        }
+        if next.country.is_none() {
+            next.country = prev.country.clone()
+        }
+        if next.country_code.is_none() {
+            next.country_code = prev.country_code.clone()
+        }
+        if next.org.is_none() {
+            next.org = prev.org.clone()
+        }
+        if next.asn.is_none() {
+            next.asn = prev.asn.clone()
+        }
+        if next.lat.is_none() {
+            next.lat = prev.lat
+        }
+        if next.lon.is_none() {
+            next.lon = prev.lon
+        }
+    }
+    next
+}
+
+fn apply_trace_events(
+    mut state: MissionState,
+    mut pending_geo: Set<str>,
+    events: Vec<TraceEvent>,
+    now: f64,
+    track_geo: bool,
+) {
+    for event in events {
+        match event {
+            .Header { header } => {
+                if state.phase != .Error {
+                    state.target_ip = .Some(header.ip.clone())
+                }
+            }
+            .Hop { hop } => {
+                let node = node_from_hop(hop)
+                if track_geo {
+                    if node.ip is .Some(ip) {
+                        if is_public_ip(ip) {
+                            pending_geo.insert(ip.clone())
+                        }
+                    }
+                    for alt in node.alternates {
+                        if is_public_ip(alt.ip) {
+                            pending_geo.insert(alt.ip.clone())
+                        }
+                    }
+                }
+                add_hop(mut state, node, now)
+            }
+        }
+    }
+}
+
+pub fn run_interactive(cfg: CliConfig) -> u8 needs { std.sys.Host, std.os.Libc } {
+    let boot_start = now_ms()
+    let (default_w, default_h) = terminal_size()
+    let width = cfg.width ?? default_w
+    let height = cfg.height ?? default_h
+    let mut_last_ws = terminal_winsize_pair()
+    let target = if cfg.demo { "goldeneye.example" } else { match cfg.target.clone() { .Some(value) => value, .None => "unknown" } }
+    let demo_mode = cfg.demo
+    let demo_template = demo_mission()
+    let demo_index: u64 = 0
+    let demo_active = false
+    let demo_next: f64 = boot_start
+    let input_mode = false
+    let input_buffer = ""
+    let spike: Option<SpikeOverlayState> = .None
+    let available_update: Option<UpdateInfo> = .None
+    let update_checked = !cfg.update_check || cfg.demo
+    let theme_index = theme_index_of(cfg.theme)
+    let boot_start_clock = boot_start
+    let last_frame = boot_start
+    let last_tick = boot_start
+    let finished = false
+    let exit_code: u8 = 0
+    let apply_update_requested = false
+    let restart_requested = true
+    let next_target = target.clone()
+    let next_demo = demo_mode
+    let state = if demo_mode { create_demo_state(boot_start) } else { create_mission(target.clone(), boot_start, false) }
+    let camera = WORLD_CAMERA
+    let pending_geo = Set.new<str>()
+    let last_geo_flush = boot_start
+    let geo_provider = geo_provider_new()
+    let origin_due = false
+    let trace_active = false
+    let trace_started = boot_start
+    let trace_acc = TraceAccumulator.new()
+    let mask = load_land_mask()
+    let next_frame = boot_start
+
+    if mask.len() != LAND_WIDTH * LAND_HEIGHT {
+        std.sys.Stdio.eprintln("goldeneye: failed to decode the land mask")
+        return 1
+    }
+
+    let stdin_fd = std.os.from_raw(0)
+    let saved_mode: Option<std.sys.TtyMode> = .None
+    let entry_seq = "\x1b[?1049h\x1b[?25l\x1b[2J\x1b[H"
+    let _ = term_write(entry_seq)
+    let raw_value = std.sys.Tty.raw_mode(stdin_fd) catch {
+        std.sys.IoError { .. } => {
+            let _raw_fd = std.os.into_raw(move stdin_fd)
+            let _ = term_write("\x1b[?25h\x1b[?1049l")
+            return 1
+        }
+    }
+    saved_mode = .Some(raw_value)
+    let signal_list = Vec.with_capacity<std.sys.Signal>(2)
+    signal_list.push(.Int)
+    signal_list.push(.Term)
+    let signal_watcher = std.sys.Signals.open(signal_list) catch {
+        std.sys.IoError { .. } => {
+            let _ = restore_tty_mode(stdin_fd, raw_value)
+            let _raw_fd = std.os.into_raw(move stdin_fd)
+            let _ = term_write("\x1b[?25h\x1b[?1049l")
+            return 1
+        }
+    }
+    let trace_child: Option<std.sys.IoChild> = .None
+    let ping_child: Option<std.sys.IoChild> = .None
+    let ping_active = false
+    let ping_started = 0.0
+    let ping_output = std.bytes.Bytes.new()
+
+    while !finished {
+        let pending_sig = std.sys.Signals.try_recv(signal_watcher) catch {
+            std.sys.IoError { .. } => std.Option<std.sys.Signal>.None,
+        }
+        if pending_sig is .Some(_) {
+            finished = true
+            exit_code = 0
+            break
+        }
+        // Skip most of the work when a restart was requested before the loop.
+        if restart_requested {
+            match move trace_child {
+                .Some(child) => child.abort(),
+                .None => {}
+            }
+            match move ping_child {
+                .Some(child) => child.abort(),
+                .None => {}
+            }
+            ping_child = .None
+            ping_active = false
+            ping_output.clear()
+            trace_active = false
+
+            let previous_origin = state.origin.clone()
+            demo_active = false
+            demo_index = 0
+            pending_geo.clear()
+            let restart_now = now_ms()
+            demo_mode = next_demo
+            target = next_target.clone()
+            let new_child: Option<std.sys.IoChild> = if demo_mode {
+                state = create_demo_state(restart_now)
+                demo_active = true
+                demo_index = 0
+                demo_next = restart_now + 460.0
+                origin_due = false
+                .None
+            } else {
+                state = create_mission(target.clone(), restart_now, false)
+                if previous_origin is .Some(prev) {
+                    state.origin = .Some(prev)
+                }
+                add_log(mut state, .Sys, "PROBE MODE // ${protocol_upper(cfg.protocol)}", now_ms())
+                origin_due = cfg.geo
+                match spawn_trace_stream(target, cfg.max_hops, cfg.protocol) {
+                    .Ok(child) => {
+                        trace_active = true
+                        trace_acc = TraceAccumulator.new()
+                        trace_started = now_ms()
+                        .Some(child)
+                    }
+                    .Err(message) => {
+                        trace_active = false
+                        state.phase = .Error
+                        state.error = .Some(message.clone())
+                        add_log(mut state, .Err, "LINK ERROR // $message", now_ms())
+                        .None
+                    }
+                }
+            }
+            trace_child = new_child
+            camera = WORLD_CAMERA
+            last_frame = restart_now
+            last_tick = restart_now
+            input_mode = false
+            input_buffer = ""
+            spike = .None
+            restart_requested = false
+        }
+
+        // Read available keys without blocking past the next frame.
+        let current = now_ms()
+        let wait_ms: i32 = if next_frame > current {
+            min_i64(((next_frame - current).ceil().to_i64()), 20).to_i32()
+        } else {
+            0
+        }
+        if stdin_readable(wait_ms) {
+            let raw_chunk = read_stdin_text()
+            if raw_chunk.len() > 0 {
+                let cleaned = strip_terminal_sequences(raw_chunk)
+                for ch in cleaned.chars() {
+                    if finished {
+                        break
+                    }
+                    let key_now = now_ms()
+                    let cp: u32 = ch
+                    if cp == 3 {
+                        finished = true
+                        exit_code = 0
+                        break
+                    }
+                    if input_mode {
+                        if cp == 27 {
+                            input_mode = false
+                            input_buffer = ""
+                        } else if cp == 13 || cp == 10 {
+                            let next = normalize_target(input_buffer)
+                            input_mode = false
+                            input_buffer = ""
+                            if next.len() > 0 {
+                                next_target = next
+                                next_demo = false
+                                restart_requested = true
+                            }
+                        } else if cp == 127 || cp == 8 {
+                            let n = input_buffer.char_count()
+                            if n > 0 {
+                                input_buffer = first_chars(input_buffer, n - 1)
+                            }
+                        } else if cp >= 32 && input_buffer.char_count() < 200 {
+                            input_buffer.push_scalar(cp)
+                        }
+                        continue
+                    }
+                    if cp == 'q' || cp == 'Q' {
+                        finished = true
+                        exit_code = 0
+                        break
+                    }
+                    if spike is .Some(spike_now) && spike_now.stage == .Compose {
+                        if cp == 27 {
+                            spike = .None
+                        } else if cp == 13 || cp == 10 {
+                            if state.phase == .Locked {
+                                let spike_target = target.clone()
+                                let address = match state.target_ip {
+                                    .Some(value) => value.clone(),
+                                    .None => target.clone(),
+                                }
+                                add_log(mut state, .Spike, "SPIKE SENT // COUNTER-TRACE BLOCKED", key_now)
+                                spike = .Some(SpikeOverlayState {
+                                    stage: .Sent,
+                                    started_at: key_now,
+                                    target: spike_target,
+                                    ping: .None,
+                                })
+                                match move ping_child {
+                                    .Some(old_ping) => old_ping.abort(),
+                                    .None => {}
+                                }
+                                ping_output.clear()
+                                match spawn_ping_stream(address, 1500) {
+                                    .Ok(child) => {
+                                        ping_child = .Some(child)
+                                        ping_active = true
+                                        ping_started = key_now
+                                    }
+                                    .Err(_) => {
+                                        ping_child = .None
+                                        ping_active = false
+                                        spike = with_spike_ping(spike, SpikePing { ok: false, rtt_ms: .None })
+                                    }
+                                }
+                            }
+                        }
+                        continue
+                    }
+                    if spike is .Some(spike_now) && spike_now.stage == .Sent {
+                        if cp == 27 {
+                            spike = .None
+                            match move ping_child {
+                                .Some(child) => child.abort(),
+                                .None => {}
+                            }
+                            ping_child = .None
+                            ping_active = false
+                            ping_output.clear()
+                        }
+                        continue
+                    }
+                    if cp == 27 && spike.is_some() {
+                        spike = .None
+                        continue
+                    }
+                    if key_now - boot_start_clock < BOOT_MS {
+                        boot_start_clock = key_now - BOOT_MS
+                        continue
+                    }
+                    if cp == 'n' || cp == 'N' || cp == '/' {
+                        input_mode = true
+                        input_buffer = ""
+                    } else if cp == ' ' {
+                        state.paused = !state.paused
+                    } else if cp == 'r' || cp == 'R' {
+                        next_target = if demo_mode { demo_template.target.clone() } else { target.clone() }
+                        next_demo = demo_mode
+                        restart_requested = true
+                    } else if cp == 's' || cp == 'S' {
+                        if spike.is_none() && state.phase == .Locked {
+                            spike = .Some(SpikeOverlayState {
+                                stage: .Compose,
+                                started_at: key_now,
+                                target: target.clone(),
+                                ping: .None,
+                            })
+                        }
+                    } else if cp == 'u' || cp == 'U' {
+                        if available_update.is_some() && !finished {
+                            apply_update_requested = true
+                            finished = true
+                        }
+                    } else if cp == 't' || cp == 'T' {
+                        theme_index = (theme_index + 1) % 3
+                    }
+                }
+            }
+        }
+
+        let now = now_ms()
+
+        // Stream traceroute output (non-blocking) every loop pass.
+        if trace_active {
+            match move trace_child {
+                .Some(child) => {
+                    let timeout_ms = trace_timeout_ms(cfg.max_hops)
+                    if now - trace_started > timeout_ms {
+                        child.abort()
+                        trace_active = false
+                        trace_child = .None
+                        let secs = js_round_i64(timeout_ms / 1000.0)
+                        let message = "traceroute timed out after $secs s"
+                        state.phase = .Error
+                        state.error = .Some(message.clone())
+                        add_log(mut state, .Err, "LINK ERROR // $message", now)
+                    } else {
+                        let chunk = std.bytes.Bytes.new()
+                        let read_outcome: Option<u64> = try {
+                            let n = child.read_stdout_within(mut chunk, 0)?
+                            .Some(n)
+                        } catch {
+                            std.sys.IoError { kind: std.sys.IoKind.TimedOut, .. } => .None,
+                            std.sys.IoError { .. } => .Some(0),
+                        }
+                        let stdout_eof = read_outcome is .Some(0)
+                        if chunk.len() > 0 {
+                            let events = trace_acc.feed_stdout(chunk.view_of())
+                            apply_trace_events(mut state, mut pending_geo, events, now, cfg.geo)
+                        }
+                        let err_chunk = std.bytes.Bytes.new()
+                        let _read_err = child.read_stderr_within(mut err_chunk, 0) catch {
+                            std.sys.IoError { .. } => 0
+                        }
+                        if err_chunk.len() > 0 {
+                            let events = trace_acc.feed_stderr(err_chunk.view_of())
+                            apply_trace_events(mut state, mut pending_geo, events, now, cfg.geo)
+                        }
+                        if stdout_eof {
+                            let closed_opt: Option<std.sys.Output> = try {
+                                let value = child.close()?
+                                .Some(value)
+                            } catch {
+                                std.sys.IoError { .. } => .None,
+                            }
+                            trace_active = false
+                            trace_child = .None
+                            match closed_opt {
+                                .Some(closed) => {
+                                    if closed.stdout.len() > 0 {
+                                        let events = trace_acc.feed_stdout(closed.stdout)
+                                        apply_trace_events(mut state, mut pending_geo, events, now, cfg.geo)
+                                    }
+                                    if closed.stderr.len() > 0 {
+                                        let events = trace_acc.feed_stderr(closed.stderr)
+                                        apply_trace_events(mut state, mut pending_geo, events, now, cfg.geo)
+                                    }
+                                    let finish_events = trace_acc.finish()
+                                    apply_trace_events(mut state, mut pending_geo, finish_events, now, cfg.geo)
+                                    let success = match closed.status {
+                                        .Code { code } => code == 0u8,
+                                        _ => false,
+                                    }
+                                    if !success && state.hops.len() == 0 {
+                                        let trimmed = std.text.trim(trace_acc.stderr_text.clone())
+                                        let message = if trimmed.len() > 0 {
+                                            trimmed
+                                        } else {
+                                            "traceroute exited with an error"
+                                        }
+                                        state.phase = .Error
+                                        state.error = .Some(message.clone())
+                                        add_log(mut state, .Err, "LINK ERROR // $message", now)
+                                    } else {
+                                        state.trace_complete = true
+                                        state.finished_at = .Some(now)
+                                        add_log(mut state, .Sys, "TRACE COMPLETE", now)
+                                    }
+                                }
+                                .None => {
+                                    state.phase = .Error
+                                    state.error = .Some("traceroute failed while closing")
+                                    add_log(mut state, .Err, "LINK ERROR // traceroute failed while closing", now)
+                                }
+                            }
+                        } else {
+                            trace_child = .Some(child)
+                        }
+                    }
+                }
+                .None => {
+                    trace_child = .None
+                    trace_active = false
+                }
+            }
+        }
+
+        if ping_active {
+            match move ping_child {
+                .Some(child) => {
+                    let chunk = std.bytes.Bytes.new()
+                    let read_outcome: Option<u64> = try {
+                        let n = child.read_stdout_within(mut chunk, 0)?
+                        .Some(n)
+                    } catch {
+                        std.sys.IoError { kind: std.sys.IoKind.TimedOut, .. } => .None,
+                        std.sys.IoError { .. } => .Some(0),
+                    }
+                    let stdout_eof = read_outcome is .Some(0)
+                    if chunk.len() > 0 {
+                        ping_output.push_bytes(chunk.view_of())
+                    }
+                    let err_chunk = std.bytes.Bytes.new()
+                    let _err_got = child.read_stderr_within(mut err_chunk, 0) catch {
+                        std.sys.IoError { .. } => 0
+                    }
+                    if err_chunk.len() > 0 {
+                        ping_output.push_bytes(err_chunk.view_of())
+                    }
+                    let timed_out = now - ping_started > 2000.0
+                    if timed_out || stdout_eof {
+                        ping_active = false
+                        ping_child = .None
+                        if timed_out {
+                            child.abort()
+                            spike = with_spike_ping(spike, SpikePing { ok: false, rtt_ms: .None })
+                        } else {
+                            let closed_opt: Option<std.sys.Output> = try {
+                                let value = child.close()?
+                                .Some(value)
+                            } catch {
+                                std.sys.IoError { .. } => .None,
+                            }
+                            match closed_opt {
+                                .Some(output) => {
+                                    if output.stdout.len() > 0 {
+                                        ping_output.push_str(output.stdout)
+                                    }
+                                    if output.stderr.len() > 0 {
+                                        ping_output.push_str(output.stderr)
+                                    }
+                                    let combined_opt: Option<str> = try {
+                                        let value = ping_output.to_str()?
+                                        .Some(value)
+                                    } catch {
+                                        std.Malformed { .. } => .None,
+                                    }
+                                    let combined = match combined_opt {
+                                        .Some(value) => value,
+                                        .None => std.text.from_utf8_lossy(ping_output.view_of()),
+                                    }
+                                    let rtt = parse_ping_rtt(combined.clone())
+                                    let has_bytes = std.text.ascii_lower_str(combined).contains("bytes from")
+                                    let ok = match output.status {
+                                        .Code { code } => code == 0u8,
+                                        _ => false,
+                                    } && (rtt.is_some() || has_bytes)
+                                    spike = with_spike_ping(spike, SpikePing { ok, rtt_ms: rtt })
+                                }
+                                .None => {
+                                    spike = with_spike_ping(spike, SpikePing { ok: false, rtt_ms: .None })
+                                }
+                            }
+                        }
+                    } else {
+                        ping_child = .Some(child)
+                    }
+                }
+                .None => {
+                    ping_child = .None
+                    ping_active = false
+                }
+            }
+        }
+
+        if now >= next_frame {
+            let dt = min_f64(250.0, max_f64(0.0, now - last_tick))
+            last_tick = now
+
+            // Demo feed: one hop per ~460ms unless paused.
+            if demo_active {
+                let mut_loops = true
+                while mut_loops && now >= demo_next {
+                    if state.paused {
+                        demo_next = now + 460.0
+                        mut_loops = false
+                    } else if demo_index >= demo_template.hops.len() {
+                        demo_active = false
+                        demo_next = now + 460.0
+                        state.trace_complete = true
+                        state.finished_at = .Some(now)
+                        add_log(mut state, .Sys, "TRACE COMPLETE // SIMULATION", now)
+                        mut_loops = false
+                    } else {
+                        if demo_template.hops.get_cloned(demo_index) is .Some(hop) {
+                            demo_index += 1
+                            add_hop(mut state, hop, now)
+                        } else {
+                            demo_active = false
+                        }
+                        demo_next += 460.0
+                        if demo_next > now {
+                            mut_loops = false
+                        }
+                    }
+                }
+            }
+
+            if now >= boot_start_clock + BOOT_MS {
+                // Fire the release check once after boot.
+                if !update_checked {
+                    update_checked = true
+                    if !cfg.demo && cfg.update_check {
+                        if check_for_update(VERSION) is .Some(info) {
+                            available_update = .Some(info.clone())
+                            add_log(mut state, .Warn, "UPDATE ${info.latest} AVAILABLE // PRESS U", now)
+                        }
+                    }
+                }
+                if origin_due {
+                    origin_due = false
+                    if geo_locate_self(mut geo_provider) is .Some(origin_geo) {
+                        let next_origin = merge_origin_next(move node_from_geo(move origin_geo), state.origin.clone())
+                        if next_origin.city is .Some(city) {
+                            let cc = match next_origin.country_code {
+                                .Some(value) => value.clone(),
+                                .None => "",
+                            }
+                            let upper = std.text.ascii_upper_str(city)
+                            add_log(mut state, .Geo, "ORIGIN  $upper $cc", now)
+                        }
+                        state.origin = .Some(next_origin)
+                    }
+                }
+                if cfg.geo && pending_geo.len() > 0 && (now - last_geo_flush > 650.0 || state.trace_complete) {
+                    let ips = Vec.with_capacity<str>(pending_geo.len())
+                    for pair in pending_geo.items() {
+                        ips.push(pair.clone())
+                    }
+                    pending_geo.clear()
+                    let geo_map = geo_lookup(mut geo_provider, ips)
+                    for pair in geo_map.entries() {
+                        apply_geo(mut state, pair.0, pair.1.clone(), now)
+                    }
+                    last_geo_flush = now
+                }
+                if spike is .Some(sp) && sp.stage == .Sent && now - sp.started_at > SPIKE_SENT_MS {
+                    spike = .None
+                }
+
+                // Reveal progress and lock evaluation.
+                let stations_for_advance = route_stations(state)
+                let end: f64 = if stations_for_advance.len() > 0 {
+                    (stations_for_advance.len() - 1).to_f64()
+                } else {
+                    0.0
+                }
+                if !state.paused && state.reveal < end {
+                    state.reveal = min_f64(end, state.reveal + dt / 700.0)
+                }
+                if stations_for_advance.len() > 0 {
+                    let idx = clamp_i64(state.reveal.floor().to_i64(), 0, stations_for_advance.len().to_i64() - 1)
+                    state.active_hop = stations_for_advance[idx.to_u64()]
+                }
+                let geo_pending = cfg.geo && pending_geo.len() > 0
+                if state.trace_complete
+                    && !geo_pending
+                    && state.reveal >= end - 1e-6
+                    && state.phase == .Tracing
+                {
+                    if state.finished_at.is_none() {
+                        state.finished_at = .Some(now)
+                    }
+                    if target_reached(state) {
+                        state.phase = .Locked
+                        add_log(mut state, .Ok, "TARGET LOCKED // ORBITAL SOLUTION CONVERGED", now)
+                        if cfg.beep {
+                            let _ = term_write("\x07")
+                        }
+                    } else {
+                        state.phase = .Incomplete
+                        add_log(mut state, .Warn, "TRACE ENDED // TARGET NOT REACHED", now)
+                    }
+                }
+
+                let target_camera = camera_for_state(state, width, height)
+                camera = smooth_camera(camera, target_camera, dt, 650.0)
+            }
+
+            // Resize tracking.
+            if terminal_winsize_pair() is .Some(size) {
+                if mut_last_ws is .Some(previous) {
+                    if previous.0 != size.0 || previous.1 != size.1 {
+                        width = size.0
+                        height = size.1
+                        mut_last_ws = .Some(size)
+                    }
+                } else {
+                    mut_last_ws = .Some(size)
+                }
+            }
+
+            // Draw.
+            let theme = theme_at(theme_index)
+            let booting = now - boot_start_clock < BOOT_MS
+            let rendered = if booting {
+                render_boot(width, height, cfg.color, now, boot_start_clock, theme, target)
+            } else {
+                let prompt_opt: Option<FooterPrompt> = if input_mode {
+                    .Some(FooterPrompt { label: "NEW TARGET", value: input_buffer.clone(), action: "TRACE" })
+                } else if spike is .Some(sp) && sp.stage == .Compose {
+                    let value = match state.target_ip {
+                        .Some(ip) => ip.clone(),
+                        .None => target.clone(),
+                    }
+                    .Some(FooterPrompt { label: "SEND SPIKE", value, action: "SEND" })
+                } else {
+                    .None
+                }
+                let spike_opt: Option<SpikeOverlayState> = if !input_mode && spike is .Some(sp) {
+                    .Some(sp.clone())
+                } else {
+                    .None
+                }
+                let update_opt: Option<UpdateNotice> = match available_update {
+                    .Some(info) => .Some(UpdateNotice { version: info.latest.clone() }),
+                    .None => .None,
+                }
+                render_frame_with_options(
+                    state,
+                    width,
+                    height,
+                    cfg.color,
+                    now,
+                    theme,
+                    mask,
+                    FrameRenderOptions {
+                        camera: .Some(camera),
+                        prompt: prompt_opt,
+                        spike: spike_opt,
+                        update: update_opt,
+                    },
+                )
+            }
+            let frame_out = "\x1b[H"
+            frame_out.push(rendered)
+            let _ = term_write(frame_out)
+            last_frame = now
+            let _ = last_frame
+            next_frame = now + FRAME_MS
+        }
+    }
+
+    // Cleanup: consume any running trace child.
+    match move trace_child {
+        .Some(child) => child.abort(),
+        .None => {}
+    }
+    match move ping_child {
+        .Some(child) => child.abort(),
+        .None => {}
+    }
+    trace_active = false
+    ping_active = false
+    let _ = close_signal_watcher(move signal_watcher)
+
+    match saved_mode {
+        .Some(mode) => {
+            let _ = restore_tty_mode(stdin_fd, mode)
+        }
+        .None => {}
+    }
+    let _raw_stdin = std.os.into_raw(move stdin_fd)
+    let _ = term_write("\x1b[?25h\x1b[?1049l")
+
+    if apply_update_requested {
+        let code = run_brew_update()
+        if code == 0 {
+            std.sys.Stdio.write_out("\nUpdate complete. Restart goldeneye-tracert to use the new version.\n") catch {
+                std.sys.IoError { .. } => return 1,
+            }
+            return 0
+        }
+        std.sys.Stdio.eprintln("\ngoldeneye: update failed. Run `brew update && brew upgrade goldeneye-tracert` manually.")
+        return 1
+    }
+    exit_code
+}

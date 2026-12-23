@@ -1,0 +1,69 @@
+namespace goldeneye
+
+fn osc_len_at(bytes: [u8], at: u64) -> u64 {
+    // at points at ESC ] ; terminator is BEL or ESC \
+    let mut_i = at + 2
+    while mut_i < bytes.len() {
+        if bytes[mut_i] == 7u8 {
+            return mut_i + 1
+        }
+        if bytes[mut_i] == 27u8 && mut_i + 1 < bytes.len() && bytes[mut_i + 1] == 92u8 {
+            return mut_i + 2
+        }
+        mut_i += 1
+    }
+    bytes.len()
+}
+
+fn csi_len_at(bytes: [u8], at: u64) -> u64 {
+    // at points at ESC [ ; final byte in [A-Za-z~]
+    let mut_i = at + 2
+    while mut_i < bytes.len() {
+        let b = bytes[mut_i]
+        if (b >= 'A' && b <= 'Z') || (b >= 'a' && b <= 'z') || b == '~' {
+            return mut_i + 1
+        }
+        mut_i += 1
+    }
+    bytes.len()
+}
+
+fn ss3_len_at(bytes: [u8], at: u64) -> u64 {
+    if at + 2 < bytes.len() {
+        let b = bytes[at + 2]
+        if (b >= 'A' && b <= 'Z') || (b >= 'a' && b <= 'z') {
+            return at + 3
+        }
+    }
+    bytes.len()
+}
+
+/// Removes OSC, CSI and SS3 control sequences from a stdin chunk.
+pub fn strip_terminal_sequences(input: str) -> str {
+    let bytes: [u8] = input
+    let out = std.bytes.Bytes.with_capacity(input.len())
+    let i: u64 = 0
+    while i < bytes.len() {
+        if bytes[i] == 27u8 && i + 1 < bytes.len() {
+            let next = bytes[i + 1]
+            if next == ']' {
+                let end = osc_len_at(bytes, i)
+                i = end
+                continue
+            }
+            if next == '[' {
+                let end = csi_len_at(bytes, i)
+                i = end
+                continue
+            }
+            if next == 'O' {
+                let end = ss3_len_at(bytes, i)
+                i = end
+                continue
+            }
+        }
+        out.push_byte(bytes[i])
+        i += 1
+    }
+    std.text.from_utf8_lossy(out.into_vec())
+}

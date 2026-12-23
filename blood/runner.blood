@@ -1,0 +1,381 @@
+namespace goldeneye
+
+@derive(Copy, Eq)
+pub enum TraceProtocol { Icmp, Udp }
+
+pub enum TraceEvent {
+    Header { header: TracerouteHeader }
+    Hop { hop: HopLine }
+}
+
+pub struct TraceOutcome {
+    pub header: Option<TracerouteHeader> = .None
+    pub hops: Vec<HopLine> = []
+    pub duration_ms: f64 = 0.0
+    pub error: Option<str> = .None
+}
+
+pub struct LineSplitter {
+    pub buf: std.bytes.Bytes
+}
+
+pub fn LineSplitter.new() -> LineSplitter {
+    LineSplitter { buf: std.bytes.Bytes.new() }
+}
+
+fn runner_trim_cr(line: str) -> str {
+    if line.len() > 0 && line.byte(line.len() - 1) == 13 {
+        slice_bytes_range(line, 0, line.len() - 1)
+    } else {
+        line
+    }
+}
+
+pub fn LineSplitter.feed(mut s: LineSplitter, chunk: [u8]) -> Vec<str> {
+    let lines = Vec.with_capacity<str>(4)
+    if chunk.len() > 0 {
+        s.buf.push_bytes(chunk)
+    }
+    let nl: u8 = 10
+    loop {
+        let at = std.bytes.find_byte(s.buf.view_of(), 0, s.buf.len(), nl)
+        if at >= s.buf.len() {
+            break
+        }
+        let parsed = try { s.buf.to_str_range(0, at)? } catch {
+            std.Malformed { .. } => std.text.from_utf8_lossy(s.buf.view_range(0, at)),
+        }
+        s.buf.consume(at + 1)
+        lines.push(runner_trim_cr(parsed))
+        if s.buf.len() == 0 {
+            break
+        }
+    }
+    lines
+}
+
+pub fn LineSplitter.finish(mut s: LineSplitter) -> Vec<str> {
+    let lines = Vec.with_capacity<str>(1)
+    if s.buf.len() > 0 {
+        let parsed = try { s.buf.to_str()? } catch {
+            std.Malformed { .. } => std.text.from_utf8_lossy(s.buf.view_of()),
+        }
+        s.buf.clear()
+        lines.push(runner_trim_cr(parsed))
+    }
+    lines
+}
+
+pub struct TraceAccumulator {
+    pub header: Option<TracerouteHeader> = .None
+    pub hops: Vec<HopLine> = []
+    pub stderr_text: str = ""
+    pub stdout_lines: LineSplitter
+    pub stderr_lines: LineSplitter
+    pub pending_ttl: Option<u64> = .None
+    pub pending_text: str = ""
+}
+
+pub fn TraceAccumulator.new() -> TraceAccumulator {
+    TraceAccumulator {
+        header: .None,
+        hops: Vec.new<HopLine>(),
+        stderr_text: "",
+        stdout_lines: LineSplitter.new(),
+        stderr_lines: LineSplitter.new(),
+        pending_ttl: .None,
+        pending_text: "",
+    }
+}
+
+pub fn TraceAccumulator.flush_pending(mut a: TraceAccumulator, mut events: Vec<TraceEvent>) {
+    if a.pending_ttl is .Some(ttl) {
+        let hop = parse_hop_block(ttl, a.pending_text.clone())
+        a.pending_ttl = .None
+        a.pending_text = ""
+        if hop is .Some(value) {
+            let mut_exists = false
+            for existing in a.hops {
+                if existing.ttl == value.ttl {
+                    mut_exists = true
+                }
+            }
+            if !mut_exists {
+                a.hops.push(value.clone())
+                events.push(.Hop { hop: value })
+            }
+        }
+    }
+}
+
+pub fn TraceAccumulator.process_stdout_line(
+    mut a: TraceAccumulator,
+    line: str,
+    mut events: Vec<TraceEvent>,
+) {
+    if parse_traceroute_header(line) is .Some(parsed_header) {
+        a.flush_pending(mut events)
+        if a.header.is_none() {
+            a.header = .Some(parsed_header.clone())
+            events.push(.Header { header: parsed_header })
+        }
+        return
+    }
+    // /^\s*(\d+)\s+(.*)$/
+    let bytes: [u8] = line
+    let mut_pos: u64 = 0
+    while mut_pos < bytes.len() && (bytes[mut_pos] == ' ' || bytes[mut_pos] == '\t') {
+        mut_pos += 1
+    }
+    let ttl_start = mut_pos
+    while mut_pos < bytes.len() && bytes[mut_pos] >= '0' && bytes[mut_pos] <= '9' {
+        mut_pos += 1
+    }
+    if mut_pos > ttl_start && mut_pos < bytes.len() && (bytes[mut_pos] == ' ' || bytes[mut_pos] == '\t') {
+        let ttl_text = slice_bytes_range(line, ttl_start, mut_pos)
+        let ttl_opt: Option<u64> = try { let parsed = std.num.parse_u64(ttl_text)?; .Some(parsed) } catch {
+            std.Malformed { .. } => .None,
+            std.Overflow { .. } => .None,
+        }
+        let ttl: u64 = match ttl_opt {
+            .Some(parsed) => parsed,
+            .None => 0,
+        }
+        while mut_pos < bytes.len() && (bytes[mut_pos] == ' ' || bytes[mut_pos] == '\t') {
+            mut_pos += 1
+        }
+        a.flush_pending(mut events)
+        a.pending_ttl = .Some(ttl)
+        a.pending_text = slice_bytes_range(line, mut_pos, line.len())
+        return
+    }
+    // Continuation lines carry ECMP responders.
+    let trimmed = std.text.trim(line)
+    let starts_ws = line.len() > 0 && (line.byte(0) == ' ' || line.byte(0) == '\t')
+    let is_trace_complete = std.text.ascii_lower_str(trimmed).starts_with("trace complete")
+    if a.pending_ttl.is_some() && starts_ws && trimmed.len() > 0 && !is_trace_complete {
+        a.pending_text.push(" ")
+        a.pending_text.push(trimmed)
+        return
+    }
+    a.flush_pending(mut events)
+}
+
+pub fn TraceAccumulator.process_stderr_line(
+    mut a: TraceAccumulator,
+    line: str,
+    mut events: Vec<TraceEvent>,
+) {
+    if parse_traceroute_header(line) is .Some(parsed_header) {
+        if a.header.is_none() {
+            a.header = .Some(parsed_header.clone())
+            events.push(.Header { header: parsed_header })
+        }
+        return
+    }
+    a.stderr_text.push(line)
+    a.stderr_text.push("\n")
+    let len = a.stderr_text.char_count()
+    if len > 4000 {
+        a.stderr_text = slice_code_points_from(a.stderr_text, len - 4000)
+    }
+}
+
+pub fn TraceAccumulator.feed_stdout(mut a: TraceAccumulator, chunk: [u8]) -> Vec<TraceEvent> {
+    let events = Vec.with_capacity<TraceEvent>(4)
+    let lines = a.stdout_lines.feed(chunk)
+    for line in lines {
+        a.process_stdout_line(line, mut events)
+    }
+    events
+}
+
+pub fn TraceAccumulator.feed_stderr(mut a: TraceAccumulator, chunk: [u8]) -> Vec<TraceEvent> {
+    let events = Vec.with_capacity<TraceEvent>(4)
+    let lines = a.stderr_lines.feed(chunk)
+    for line in lines {
+        a.process_stderr_line(line, mut events)
+    }
+    events
+}
+
+pub fn TraceAccumulator.finish(mut a: TraceAccumulator) -> Vec<TraceEvent> {
+    let events = Vec.with_capacity<TraceEvent>(2)
+    for line in a.stdout_lines.finish() {
+        a.process_stdout_line(line, mut events)
+    }
+    for line in a.stderr_lines.finish() {
+        a.process_stderr_line(line, mut events)
+    }
+    a.flush_pending(mut events)
+    events
+}
+
+fn slice_code_points_from(text: str, from_index: u64) -> str {
+    let out = ""
+    let index: u64 = 0
+    for ch in text.chars() {
+        if index >= from_index {
+            out.push_char(ch)
+        }
+        index += 1
+    }
+    out
+}
+
+pub fn build_traceroute_args(
+    target: str,
+    max_hops: u64,
+    windows: bool,
+    protocol: TraceProtocol,
+) -> Vec<str> {
+    let ipv6 = target.contains(":")
+    let args = Vec.with_capacity<str>(12)
+    let hops = ""
+    hops.push_u64(max_hops)
+    if windows {
+        args.push("-d")
+        args.push("-h")
+        args.push(hops)
+        args.push("-w")
+        args.push("1000")
+        if ipv6 {
+            args.push("-6")
+        }
+        args.push(target.clone())
+        return args
+    }
+    args.push("-n")
+    if protocol == .Icmp {
+        args.push("-I")
+    }
+    args.push("-q")
+    args.push("3")
+    args.push("-w")
+    args.push("2")
+    args.push("-m")
+    args.push(hops)
+    if ipv6 {
+        args.push("-6")
+    }
+    args.push(target.clone())
+    args
+}
+
+pub fn trace_timeout_ms(max_hops: u64) -> f64 {
+    max_f64(120_000.0, max_hops.to_f64() * 7000.0 + 30_000.0)
+}
+
+fn trace_command(program: str, args: Vec<str>) -> std.sys.Command {
+    let cmd = std.sys.command(program)
+    for arg in args {
+        std.sys.arg(mut cmd, arg)
+    }
+    cmd
+}
+
+pub fn run_trace_sync(target: str, max_hops: u64, protocol: TraceProtocol) -> TraceOutcome
+    needs { std.sys.Process, std.sys.Clock }
+{
+    let windows = std.os.target() == .Windows
+    let program = if windows { "tracert" } else { "traceroute" }
+    run_trace_sync_with_command(target, max_hops, protocol, program)
+}
+
+pub fn run_trace_sync_with_command(
+    target: str,
+    max_hops: u64,
+    protocol: TraceProtocol,
+    program: str,
+) -> TraceOutcome needs { std.sys.Process, std.sys.Clock } {
+    let started = now_ms()
+    let windows = std.os.target() == .Windows
+    let cmd = trace_command(program, build_traceroute_args(target, max_hops, windows, protocol))
+    let timeout_ms = trace_timeout_ms(max_hops)
+    std.sys.timeout(mut cmd, (timeout_ms * 1_000_000.0).to_u64())
+    let output = std.sys.Process.run_status(cmd) catch {
+        std.sys.IoError { kind: std.sys.IoKind.NotFound, .. } => {
+            return TraceOutcome {
+                duration_ms: now_ms() - started,
+                error: .Some(
+                    "Could not find \"$program\". Install traceroute or run with --demo to preview the interface.",
+                ),
+            }
+        }
+        std.sys.IoError { .. } => {
+            return TraceOutcome {
+                duration_ms: now_ms() - started,
+                error: .Some("Could not start $program."),
+            }
+        }
+    }
+    let acc = TraceAccumulator.new()
+    let mut_events = acc.feed_stderr(output.stderr)
+    let _ = mut_events
+    let mut_events2 = acc.feed_stdout(output.stdout)
+    let _ = mut_events2
+    let mut_finish = acc.finish()
+    let _ = mut_finish
+    let duration = now_ms() - started
+
+    if output.timed_out {
+        let secs = js_round_i64(timeout_ms / 1000.0)
+        let message = "traceroute timed out after $secs s"
+        return TraceOutcome { header: acc.header.clone(), hops: acc.hops.clone(), duration_ms: duration, error: .Some(message) }
+    }
+    let success = match output.status {
+        .Code { code } => code == 0u8,
+        _ => false,
+    }
+    if !success && acc.hops.len() == 0 {
+        let trimmed = std.text.trim(acc.stderr_text.clone())
+        let message = if trimmed.len() > 0 {
+            trimmed
+        } else {
+            match output.status {
+                .Code { code } => "$program exited with code ${code.to_u64()}",
+                .Signal { number } => "$program exited with signal ${number.to_u64()}",
+                _ => "$program exited with code unknown",
+            }
+        }
+        return TraceOutcome { header: acc.header.clone(), hops: acc.hops.clone(), duration_ms: duration, error: .Some(message) }
+    }
+    TraceOutcome { header: acc.header.clone(), hops: acc.hops.clone(), duration_ms: duration, error: .None }
+}
+
+priv fn ping_once_with_command(
+    target: str,
+    timeout_ms: u64,
+    command: str,
+) -> PingResult needs { std.sys.Process, std.sys.Clock } {
+    let args = build_ping_args(target, timeout_ms, host_platform())
+    let cmd = trace_command(command, args)
+    std.sys.timeout(mut cmd, (timeout_ms + 500) * 1_000_000)
+    let output = std.sys.Process.run_status(cmd) catch {
+        std.sys.IoError { .. } => return PingResult { ok: false, rtt_ms: .None },
+    }
+    if output.timed_out {
+        return PingResult { ok: false, rtt_ms: .None }
+    }
+    let combined = output.stdout
+    combined.push(output.stderr)
+    let rtt = parse_ping_rtt(combined.clone())
+    let has_bytes = std.text.ascii_lower_str(combined).contains("bytes from")
+    let ok = match output.status {
+        .Code { code } => code == 0u8,
+        _ => false,
+    } && (rtt.is_some() || has_bytes)
+    PingResult { ok, rtt_ms: rtt }
+}
+
+priv fn ping_once(target: str, timeout_ms: u64) -> PingResult needs { std.sys.Process, std.sys.Clock } {
+    ping_once_with_command(target, timeout_ms, "ping")
+}
+
+test "runs a one-shot ping against a fixture" {
+    provide { std.sys.Host } {
+        let result = ping_once_with_command("1.1.1.1", 1500, "testdata/fake-ping.sh")
+        assert result.ok
+        assert (result.rtt_ms ?? 0.0) == 8.23
+    }
+}

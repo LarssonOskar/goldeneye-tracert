@@ -1355,17 +1355,79 @@ fn pad_start_str(text: str, width: u64) -> str {
     out
 }
 
-fn draw_footer(mut screen: Screen, state: MissionState, now: f64) {
+pub struct FooterPrompt {
+    pub label: str
+    pub value: str
+    pub action: str = "TRACE"
+}
+
+@derive(Copy)
+pub struct SpikePing {
+    pub ok: bool
+    pub rtt_ms: Option<f64> = .None
+}
+
+@derive(Copy, Eq)
+pub enum SpikeStage { Compose, Sent }
+
+pub struct SpikeOverlayState {
+    pub stage: SpikeStage
+    pub started_at: f64
+    pub target: str
+    pub ping: Option<SpikePing> = .None
+}
+
+pub struct UpdateNotice {
+    pub version: str
+}
+
+pub struct FrameRenderOptions {
+    pub camera: Option<MapCamera> = .None
+    pub prompt: Option<FooterPrompt> = .None
+    pub spike: Option<SpikeOverlayState> = .None
+    pub update: Option<UpdateNotice> = .None
+}
+
+pub fn FrameRenderOptions.empty() -> FrameRenderOptions {
+    FrameRenderOptions { camera: .None, prompt: .None, spike: .None, update: .None }
+}
+
+fn draw_footer(
+    mut screen: Screen,
+    state: MissionState,
+    now: f64,
+    prompt: Option<FooterPrompt>,
+    update: Option<UpdateNotice>,
+) {
     let width = screen.width.to_i64()
     let y = screen.height.to_i64() - 3
     screen.separator(y, ROLE_FRAME)
 
     let hints = ""
-    if width >= 112 {
+    if prompt is .Some(p) {
+        if width >= 96 {
+            hints.push("[ENTER] ")
+            hints.push(p.action)
+            hints.push("  [ESC] CANCEL")
+        } else if width >= 64 {
+            hints.push("[ENTER] ")
+            if p.action == "SEND" {
+                hints.push("SEND")
+            } else {
+                hints.push("GO")
+            }
+            hints.push("  [ESC] CANCEL")
+        } else {
+            hints.push("[↵] GO  [ESC]")
+        }
+    } else if width >= 112 {
         if state.phase == .Locked {
             hints.push("[Q]UIT  [SPACE]PAUSE  [R]ETRACE  [N]EW  [T]HEME  [S]SPIKE")
         } else {
             hints.push("[Q]UIT  [SPACE]PAUSE  [R]ETRACE  [N]EW  [T]HEME")
+        }
+        if update.is_some() {
+            hints.push("  [U]PDATE")
         }
     } else if width >= 76 {
         hints.push("[Q]UIT  [SPACE]PAUSE  [N]EW")
@@ -1373,42 +1435,267 @@ fn draw_footer(mut screen: Screen, state: MissionState, now: f64) {
         hints.push("[Q]UIT")
     }
 
-    let has_latest = state.logs.len() > 0
-    let ticker = ""
-    let role: u8 = ROLE_DIM
-    if state.error is .Some(err_value) {
-        ticker.push("LINK ERROR // $err_value")
-        role = ROLE_ERROR
-    } else if state.phase == .Incomplete {
-        ticker.push("TRACE ENDED // TARGET NOT REACHED")
-        role = ROLE_WARN
-    } else if state.phase == .Locked {
-        ticker.push("TARGET LOCKED // ORBITAL SOLUTION CONVERGED")
-        role = ROLE_HOT
-    } else if has_latest {
-        let latest = state.logs[state.logs.len() - 1]
-        ticker.push(latest.text)
-        role = log_role(latest.kind)
+    if prompt is .Some(p) {
+        let label = "${p.label} > "
+        let label_width = min_i64(18, label.char_count().to_i64())
+        let value_x = 4 + label_width
+        let value_width = max_i64(4, width - hints.char_count().to_i64() - value_x - 4)
+        let value_text = ""
+        if p.value.char_count().to_i64() > value_width {
+            value_text.push("…")
+            value_text.push(last_chars(p.value, (value_width - 1).to_u64()))
+        } else {
+            value_text.push(p.value)
+        }
+        screen.put(2, y + 1, "›", ROLE_BRIGHT)
+        screen.put(4, y + 1, truncate(label, label_width), ROLE_DIM)
+        screen.put(value_x, y + 1, value_text, ROLE_HOT)
+        screen.put(
+            value_x + value_text.char_count().to_i64(),
+            y + 1,
+            "▌",
+            ROLE_BRIGHT,
+        )
     } else {
-        ticker.push("AWAITING TELEMETRY")
-        role = ROLE_DIM
-    }
-    let available = max_i64(4, width - hints.char_count().to_i64() - 9)
-    screen.put(2, y + 1, "›", ROLE_BRIGHT)
-    screen.put(4, y + 1, truncate(ticker, available), role)
-    let keys_start = width - 2 - hints.char_count().to_i64()
-    let cursor_x = min_i64(4 + ticker.char_count().to_i64(), keys_start - 2)
-    if ((now / 450.0).floor().to_i64() % 2) == 0 {
-        screen.put(cursor_x + 1, y + 1, "▌", ROLE_BRIGHT)
+        let has_latest = state.logs.len() > 0
+        let ticker = ""
+        let role: u8 = ROLE_DIM
+        if state.error is .Some(err_value) {
+            ticker.push("LINK ERROR // $err_value")
+            role = ROLE_ERROR
+        } else if state.phase == .Incomplete {
+            ticker.push("TRACE ENDED // TARGET NOT REACHED")
+            role = ROLE_WARN
+        } else if state.phase == .Locked {
+            ticker.push("TARGET LOCKED // ORBITAL SOLUTION CONVERGED")
+            role = ROLE_HOT
+        } else if has_latest {
+            let latest = state.logs[state.logs.len() - 1]
+            ticker.push(latest.text)
+            role = log_role(latest.kind)
+        } else {
+            ticker.push("AWAITING TELEMETRY")
+            role = ROLE_DIM
+        }
+        let available = max_i64(4, width - hints.char_count().to_i64() - 9)
+        screen.put(2, y + 1, "›", ROLE_BRIGHT)
+        screen.put(4, y + 1, truncate(ticker, available), role)
+        let keys_start = width - 2 - hints.char_count().to_i64()
+        let cursor_x = min_i64(4 + ticker.char_count().to_i64(), keys_start - 2)
+        if ((now / 450.0).floor().to_i64() % 2) == 0 {
+            screen.put(cursor_x + 1, y + 1, "▌", ROLE_BRIGHT)
+        }
     }
     screen.put_right(width - 3, y + 1, hints, ROLE_DIM)
 
     let footer_left = "┤ GOLDENEYE TRACE v$VERSION ├"
     screen.put(2, screen.height.to_i64() - 1, footer_left, ROLE_FRAME)
-    screen.put_right(width - 3, screen.height.to_i64() - 1, "[ CLASSIFIED ]", ROLE_GRID)
+    if update is .Some(notice) && width >= 60 {
+        let update_text = "[ UPDATE v${notice.version} ]"
+        screen.put_right(width - 3, screen.height.to_i64() - 1, update_text, ROLE_WARN)
+    } else {
+        screen.put_right(width - 3, screen.height.to_i64() - 1, "[ CLASSIFIED ]", ROLE_GRID)
+    }
 }
 
-pub fn render_frame(
+fn typed_slice(value: str, elapsed: f64, start: f64, ms_per_char: f64) -> str {
+    let raw = ((elapsed - start) / ms_per_char).floor()
+    if raw <= 0.0 {
+        return ""
+    }
+    let count = raw.to_u64()
+    let len = value.char_count()
+    let n = if count < len { count } else { len }
+    first_chars(value, n)
+}
+
+fn wave_level_char(level: u64) -> str {
+    if level == 0 {
+        "▁"
+    } else if level == 1 {
+        "▂"
+    } else if level == 2 {
+        "▃"
+    } else if level == 3 {
+        "▄"
+    } else if level == 4 {
+        "▅"
+    } else if level == 5 {
+        "▆"
+    } else if level == 6 {
+        "▇"
+    } else {
+        "█"
+    }
+}
+
+fn draw_spike_overlay(mut screen: Screen, spike: SpikeOverlayState, now: f64) {
+    let elapsed = max_f64(0.0, now - spike.started_at)
+    let screen_width = screen.width.to_i64()
+    let screen_height = screen.height.to_i64()
+
+    if spike.stage == .Compose {
+        let width = min_i64(68, screen_width - 6)
+        let height: i64 = 11
+        if width < 52 || screen_height < 20 {
+            return
+        }
+        let x = (screen_width - width) / 2
+        let y = max_i64(2, (screen_height - 3 - height) / 2)
+        let left = x + 3
+        let right = x + width - 4
+
+        screen.fill(x, y, width, height, 32u32, ROLE_NONE)
+        screen.box(x, y, width, height, ROLE_BRANCH)
+
+        screen.put(left, y, typed_slice("┤ SPIKE READY ├", elapsed, 0.0, 22.0), ROLE_HOT)
+        let place = "SEVERNAYA // 1995"
+        screen.put(
+            right - place.char_count().to_i64(),
+            y,
+            typed_slice(place, elapsed, 260.0, 18.0),
+            ROLE_DIM,
+        )
+
+        screen.put(
+            left,
+            y + 1,
+            typed_slice("SATELLITE SPIKE // SAT-06", elapsed, 380.0, 15.0),
+            ROLE_DIM,
+        )
+        let blocked = "COUNTER-TRACE READY"
+        screen.put(
+            right - blocked.char_count().to_i64(),
+            y + 1,
+            typed_slice(blocked, elapsed, 560.0, 13.0),
+            ROLE_WARN,
+        )
+
+        if elapsed > 700.0 {
+            let wave_width = width - 6
+            let reveal = clamp_i64(
+                (((elapsed - 700.0) / 900.0) * wave_width.to_f64()).floor().to_i64(),
+                1,
+                wave_width,
+            )
+            let phase = (elapsed / 70.0).floor().to_i64()
+            for i in 0..reveal {
+                let denom = max_i64(1, wave_width - 1).to_f64()
+                let position = i.to_f64() / denom
+                let centered = (position - 0.5) * 7.0
+                let peak = (-(centered * centered)).exp()
+                let wobble = (((i.to_f64() + phase.to_f64()) * 0.6).sin() + 1.0) / 2.0
+                let level = js_round(clamp_f64(peak * 7.0 + wobble * 0.8, 0.0, 7.0)).to_u64()
+                let role: u8 = if level >= 6 {
+                    ROLE_HOT
+                } else if level >= 3 {
+                    ROLE_ROUTE
+                } else {
+                    ROLE_BRANCH
+                }
+                screen.put(left - 1 + i, y + 2, wave_level_char(level), role)
+            }
+        }
+
+        screen.put(left, y + 3, typed_slice("DATA SPIKE", elapsed, 1000.0, 20.0), ROLE_HOT)
+        let blink = ((elapsed / 220.0).floor().to_i64() % 2) == 0
+        screen.put(
+            left + 11,
+            y + 3,
+            typed_slice("// READY", elapsed, 1200.0, 16.0),
+            if blink { ROLE_WARN } else { ROLE_DIM },
+        )
+        let slug = "SLUGHEADS.EXE"
+        screen.put(
+            right - slug.char_count().to_i64(),
+            y + 3,
+            typed_slice(slug, elapsed, 900.0, 16.0),
+            ROLE_BRANCH,
+        )
+
+        let quote = "Better luck next time, slugheads."
+        let quote_len = quote.char_count().to_i64()
+        let revealed_f = ((elapsed - 1400.0) / 45.0).floor().to_i64()
+        let revealed = min_i64(quote_len, max_i64(0, revealed_f))
+        let visible_quote = first_chars(quote, revealed.to_u64())
+        let quote_text = "\"$visible_quote"
+        screen.put(x + 4, y + 5, quote_text, ROLE_HOT)
+        if revealed < quote_len {
+            screen.put(x + 5 + revealed, y + 5, "▌", ROLE_BRIGHT)
+        } else {
+            screen.put(x + 5 + quote_len, y + 5, "\"", ROLE_HOT)
+        }
+
+        if elapsed > 3000.0 {
+            let signature = "— BORIS GRISHENKO"
+            screen.put(
+                right - signature.char_count().to_i64(),
+                y + 6,
+                typed_slice(signature, elapsed, 3000.0, 16.0),
+                ROLE_DIM,
+            )
+        }
+
+        let target = truncate(spike.target, max_i64(12, width - 27))
+        screen.put(left, y + 9, typed_slice("TARGET", elapsed, 1400.0, 20.0), ROLE_DIM)
+        screen.put(left + 8, y + 9, typed_slice(target, elapsed, 1450.0, 14.0), ROLE_MID)
+        screen.put(right - 14, y + 9, typed_slice("PRESS ENTER", elapsed, 1600.0, 18.0), ROLE_HOT)
+        return
+    }
+
+    let progress = min_f64(1.0, elapsed / 1000.0)
+    let stepped = js_ceil_f64(progress * 6.0) / 6.0
+    let width = max_i64(8, js_round_i64(56.0 * stepped))
+    let height = max_i64(4, js_round_i64(9.0 * stepped))
+    if width < 12 || height < 5 || screen_width < 44 || screen_height < 18 {
+        return
+    }
+    let x = (screen_width - width) / 2
+    let y = max_i64(2, (screen_height - 3 - height) / 2)
+    let left = x + 3
+    let right = x + width - 4
+
+    screen.fill(x, y, width, height, 32u32, ROLE_NONE)
+    screen.box(x, y, width, height, ROLE_BRANCH)
+
+    if stepped >= 1.0 {
+        screen.put(left, y, "┤ SPIKE SENT ├", ROLE_HOT)
+        let place = "SEVERNAYA // 1995"
+        screen.put(right - place.char_count().to_i64(), y, place, ROLE_DIM)
+
+        screen.put(left, y + 1, "SATELLITE SPIKE // SAT-06", ROLE_DIM)
+        screen.put(right - 20, y + 1, "COUNTER-TRACE BLOCKED", ROLE_WARN)
+
+        let target = truncate(spike.target, max_i64(12, width - 27))
+        screen.put(left, y + 3, "PING", ROLE_DIM)
+        screen.put(left + 6, y + 3, target, ROLE_MID)
+        let has_ping = match spike.ping {
+            .Some(_) => true,
+            .None => false,
+        }
+        if !has_ping {
+            screen.put(right - 9, y + 3, "WAITING //", ROLE_DIM)
+        } else if spike.ping is .Some(ping) {
+            if ping.ok {
+                let status = ""
+                if ping.rtt_ms is .Some(rtt) {
+                    status.push_f64(rtt, 1)
+                    status.push(" ms  //  ACK")
+                } else {
+                    status.push("-- ms  //  ACK")
+                }
+                screen.put(right - status.char_count().to_i64(), y + 3, status, ROLE_HOT)
+            } else {
+                screen.put(right - 6, y + 3, "NO ACK", ROLE_WARN)
+            }
+        }
+
+        screen.put(left, y + 5, "SPIKE SENT // COUNTER-TRACE BLOCKED", ROLE_BRANCH)
+        screen.put(left, y + 6, "PRESS ESC TO DISMISS", ROLE_DIM)
+    }
+}
+
+pub fn render_frame_with_options(
     state: MissionState,
     width: i64,
     height: i64,
@@ -1416,6 +1703,7 @@ pub fn render_frame(
     now: f64,
     theme: ThemeName,
     mask: [u8],
+    options: FrameRenderOptions,
 ) -> str {
     let w = max_i64(40, width)
     let h = max_i64(16, height)
@@ -1442,7 +1730,10 @@ pub fn render_frame(
         .Some(node) => node_line(.Some(node)).coords,
         .None => "--",
     }
-    let camera = camera_for_state(state, w, h)
+    let camera = match options.camera {
+        .Some(value) => value,
+        .None => camera_for_state(state, w, h),
+    }
     let aspect = rect.w.to_f64() / (rect.h.to_f64() * 2.0)
     let bounds = camera_bounds(camera, aspect)
     let zoom = 360.0 / (bounds.east - bounds.west)
@@ -1508,9 +1799,33 @@ pub fn render_frame(
     screen.put(w - 3, map_bottom, "┤", ROLE_FRAME)
 
     draw_dashboard(mut screen, state, stations, dash_top, compact)
-    draw_footer(mut screen, state, now)
+    if options.spike is .Some(spike_state) {
+        draw_spike_overlay(mut screen, spike_state, now)
+    }
+    draw_footer(mut screen, state, now, options.prompt.clone(), options.update.clone())
 
     let output = ""
     screen.render(mut output, color, theme)
     output
+}
+
+pub fn render_frame(
+    state: MissionState,
+    width: i64,
+    height: i64,
+    color: bool,
+    now: f64,
+    theme: ThemeName,
+    mask: [u8],
+) -> str {
+    render_frame_with_options(
+        state,
+        width,
+        height,
+        color,
+        now,
+        theme,
+        mask,
+        FrameRenderOptions { camera: .None, prompt: .None, spike: .None, update: .None },
+    )
 }

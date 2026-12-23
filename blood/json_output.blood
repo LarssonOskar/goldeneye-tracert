@@ -1,0 +1,297 @@
+namespace goldeneye
+
+fn jout_bool(value: bool) -> str {
+    if value { "true" } else { "false" }
+}
+
+fn jout_opt_u64(mut out: str, value: Option<u64>) {
+    match value {
+        .Some(v) => out.push_u64(v),
+        .None => out.push("null"),
+    }
+}
+
+fn jout_opt_u64_num(mut out: str, value: Option<u64>) {
+    match value {
+        .Some(v) => out.push_u64(v),
+        .None => out.push("null"),
+    }
+}
+
+fn jout_indent(mut out: str, level: u64) {
+    let count = level * 2
+    for _ in 0..count {
+        out.push(" ")
+    }
+}
+
+fn write_alternate_json(mut out: str, alt: AlternateNode, level: u64) {
+    out.push("{\n")
+    jout_indent(mut out, level + 1)
+    out.push("\"ip\": ")
+    push_json_string(mut out, alt.ip)
+    out.push(",\n")
+    jout_indent(mut out, level + 1)
+    out.push("\"rttMs\": ")
+    push_json_option_f64(mut out, alt.rtt_ms)
+    out.push(",\n")
+    jout_indent(mut out, level + 1)
+    out.push("\"city\": ")
+    push_json_option_string(mut out, alt.city.clone())
+    out.push(",\n")
+    jout_indent(mut out, level + 1)
+    out.push("\"countryCode\": ")
+    push_json_option_string(mut out, alt.country_code.clone())
+    out.push(",\n")
+    jout_indent(mut out, level + 1)
+    out.push("\"lat\": ")
+    push_json_option_f64(mut out, alt.lat)
+    out.push(",\n")
+    jout_indent(mut out, level + 1)
+    out.push("\"lon\": ")
+    push_json_option_f64(mut out, alt.lon)
+    out.push("\n")
+    jout_indent(mut out, level)
+    out.push("}")
+}
+
+fn write_node_json(mut out: str, node: NodeInfo, level: u64) {
+    out.push("{\n")
+    jout_indent(mut out, level + 1)
+    out.push("\"ttl\": ")
+    jout_opt_u64(mut out, node.ttl)
+    out.push(",\n")
+    jout_indent(mut out, level + 1)
+    out.push("\"ip\": ")
+    push_json_option_string(mut out, node.ip.clone())
+    out.push(",\n")
+    jout_indent(mut out, level + 1)
+    out.push("\"rttMs\": ")
+    push_json_option_f64(mut out, node.rtt_ms)
+    out.push(",\n")
+    jout_indent(mut out, level + 1)
+    out.push("\"timedOut\": ")
+    out.push(jout_bool(node.timed_out))
+    out.push(",\n")
+    jout_indent(mut out, level + 1)
+    out.push("\"local\": ")
+    out.push(jout_bool(node.local))
+    out.push(",\n")
+    jout_indent(mut out, level + 1)
+    out.push("\"countryCode\": ")
+    push_json_option_string(mut out, node.country_code.clone())
+    out.push(",\n")
+    jout_indent(mut out, level + 1)
+    out.push("\"org\": ")
+    push_json_option_string(mut out, node.org.clone())
+    out.push(",\n")
+    jout_indent(mut out, level + 1)
+    out.push("\"asn\": ")
+    push_json_option_string(mut out, node.asn.clone())
+    out.push(",\n")
+    jout_indent(mut out, level + 1)
+    out.push("\"city\": ")
+    push_json_option_string(mut out, node.city.clone())
+    out.push(",\n")
+    jout_indent(mut out, level + 1)
+    out.push("\"country\": ")
+    push_json_option_string(mut out, node.country.clone())
+    out.push(",\n")
+    jout_indent(mut out, level + 1)
+    out.push("\"lat\": ")
+    push_json_option_f64(mut out, node.lat)
+    out.push(",\n")
+    jout_indent(mut out, level + 1)
+    out.push("\"lon\": ")
+    push_json_option_f64(mut out, node.lon)
+    if node.reply_count is .Some(reply_count) {
+        out.push(",\n")
+        jout_indent(mut out, level + 1)
+        out.push("\"replyCount\": ")
+        out.push_u64(reply_count)
+    }
+    if node.alternates_present {
+        out.push(",\n")
+        jout_indent(mut out, level + 1)
+        out.push("\"alternates\": ")
+        if node.alternates.len() == 0 {
+            out.push("[]")
+        } else {
+            out.push("[\n")
+            for i in 0..node.alternates.len() {
+                jout_indent(mut out, level + 2)
+                write_alternate_json(mut out, node.alternates[i].clone(), level + 2)
+                if i + 1 < node.alternates.len() {
+                    out.push(",")
+                }
+                out.push("\n")
+            }
+            jout_indent(mut out, level + 1)
+            out.push("]")
+        }
+    }
+    out.push("\n")
+    jout_indent(mut out, level)
+    out.push("}")
+}
+
+fn write_log_json(mut out: str, log: LogLine, level: u64) {
+    out.push("{\n")
+    jout_indent(mut out, level + 1)
+    out.push("\"at\": ")
+    push_json_number(mut out, log.at)
+    out.push(",\n")
+    jout_indent(mut out, level + 1)
+    out.push("\"kind\": ")
+    push_json_string(mut out, log_kind_to_string(log.kind))
+    out.push(",\n")
+    jout_indent(mut out, level + 1)
+    out.push("\"text\": ")
+    push_json_string(mut out, log.text)
+    out.push("\n")
+    jout_indent(mut out, level)
+    out.push("}")
+}
+
+fn write_state_json(mut out: str, state: MissionState, level: u64) {
+    out.push("{\n")
+    jout_indent(mut out, level + 1)
+    out.push("\"target\": ")
+    push_json_string(mut out, state.target)
+    out.push(",\n")
+    jout_indent(mut out, level + 1)
+    out.push("\"targetIp\": ")
+    push_json_option_string(mut out, state.target_ip.clone())
+    out.push(",\n")
+    jout_indent(mut out, level + 1)
+    out.push("\"origin\": ")
+    match state.origin {
+        .Some(origin) => write_node_json(mut out, origin, level + 1),
+        .None => out.push("null"),
+    }
+    out.push(",\n")
+    jout_indent(mut out, level + 1)
+    out.push("\"hops\": ")
+    if state.hops.len() == 0 {
+        out.push("[]")
+    } else {
+        out.push("[\n")
+        for i in 0..state.hops.len() {
+            jout_indent(mut out, level + 2)
+            write_node_json(mut out, state.hops[i].clone(), level + 2)
+            if i + 1 < state.hops.len() {
+                out.push(",")
+            }
+            out.push("\n")
+        }
+        jout_indent(mut out, level + 1)
+        out.push("]")
+    }
+    out.push(",\n")
+    jout_indent(mut out, level + 1)
+    out.push("\"phase\": ")
+    push_json_string(mut out, phase_to_string(state.phase))
+    out.push(",\n")
+    jout_indent(mut out, level + 1)
+    out.push("\"paused\": ")
+    out.push(jout_bool(state.paused))
+    out.push(",\n")
+    jout_indent(mut out, level + 1)
+    out.push("\"startedAt\": ")
+    push_json_number(mut out, state.started_at)
+    out.push(",\n")
+    jout_indent(mut out, level + 1)
+    out.push("\"finishedAt\": ")
+    push_json_option_f64(mut out, state.finished_at)
+    out.push(",\n")
+    jout_indent(mut out, level + 1)
+    out.push("\"traceComplete\": ")
+    out.push(jout_bool(state.trace_complete))
+    out.push(",\n")
+    jout_indent(mut out, level + 1)
+    out.push("\"reveal\": ")
+    push_json_number(mut out, state.reveal)
+    out.push(",\n")
+    jout_indent(mut out, level + 1)
+    out.push("\"activeHop\": ")
+    out.push_i64(state.active_hop)
+    out.push(",\n")
+    jout_indent(mut out, level + 1)
+    out.push("\"logs\": ")
+    if state.logs.len() == 0 {
+        out.push("[]")
+    } else {
+        out.push("[\n")
+        for i in 0..state.logs.len() {
+            jout_indent(mut out, level + 2)
+            write_log_json(mut out, state.logs[i].clone(), level + 2)
+            if i + 1 < state.logs.len() {
+                out.push(",")
+            }
+            out.push("\n")
+        }
+        jout_indent(mut out, level + 1)
+        out.push("]")
+    }
+    out.push(",\n")
+    jout_indent(mut out, level + 1)
+    out.push("\"demo\": ")
+    out.push(jout_bool(state.demo))
+    out.push(",\n")
+    jout_indent(mut out, level + 1)
+    out.push("\"error\": ")
+    push_json_option_string(mut out, state.error.clone())
+    out.push("\n")
+    jout_indent(mut out, level)
+    out.push("}")
+}
+
+fn pad_zero_digits(value: u64, width: u64) -> str {
+    let digits = ""
+    digits.push_u64(value)
+    let out = ""
+    if digits.char_count() < width {
+        for _ in 0..width - digits.char_count() {
+            out.push("0")
+        }
+    }
+    out.push(digits)
+    out
+}
+
+pub fn iso_time_from_ms(ms: f64) -> str {
+    let ns = (ms * 1_000_000.0).to_i64()
+    let dt = std.time.utc(std.time.Timestamp { ns })
+    let out = ""
+    out.push(pad_zero_digits(dt.date.year.to_u64(), 4))
+    out.push("-")
+    out.push(pad_zero_digits(dt.date.month.to_u64(), 2))
+    out.push("-")
+    out.push(pad_zero_digits(dt.date.day.to_u64(), 2))
+    out.push("T")
+    out.push(pad_zero_digits(dt.time.hour.to_u64(), 2))
+    out.push(":")
+    out.push(pad_zero_digits(dt.time.minute.to_u64(), 2))
+    out.push(":")
+    out.push(pad_zero_digits(dt.time.second.to_u64(), 2))
+    out.push(".")
+    out.push(pad_zero_digits((dt.time.nano / 1_000_000u32).to_u64(), 3))
+    out.push("Z")
+    out
+}
+
+pub fn current_iso_time() -> str needs { std.sys.Clock } {
+    let ns = std.time.wall_ns()
+    iso_time_from_ms((ns / 1_000_000).to_f64())
+}
+
+pub fn format_mission_json(state: MissionState, generated_at: str) -> str {
+    let out = "{\n  \"version\": "
+    push_json_string(mut out, VERSION)
+    out.push(",\n  \"generatedAt\": ")
+    push_json_string(mut out, generated_at)
+    out.push(",\n  \"state\": ")
+    write_state_json(mut out, state, 1)
+    out.push("\n}")
+    out
+}

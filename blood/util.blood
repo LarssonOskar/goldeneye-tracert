@@ -161,3 +161,34 @@ pub fn max_f64(a: f64, b: f64) -> f64 {
 pub fn min_f64(a: f64, b: f64) -> f64 {
     if a < b { a } else { b }
 }
+
+pub fn slice_from_byte(s: str, from: u64) -> str {
+    let out = ""
+    let i: u64 = 0
+    for ch in s.chars() {
+        let cp: u32 = ch
+        let len = if cp < 128 { 1 } else if cp < 2048 { 2 } else if cp < 65536 { 3 } else { 4 }
+        if i >= from {
+            out.push_char(ch)
+        }
+        i += len
+    }
+    out
+}
+
+pub fn last_chars(text: str, count: u64) -> str {
+    let len = text.char_count()
+    if count >= len {
+        return text.clone()
+    }
+    let skip = len - count
+    let out = ""
+    let index: u64 = 0
+    for ch in text.chars() {
+        if index >= skip {
+            out.push_char(ch)
+        }
+        index += 1
+    }
+    out
+}

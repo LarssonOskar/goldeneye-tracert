@@ -1,0 +1,66 @@
+namespace goldeneye
+
+pub struct HttpResponse {
+    pub status: u16
+    pub text: str
+}
+
+pub struct HttpHeader {
+    pub name: str
+    pub value: str
+}
+
+priv fn http_fetch(
+    method: str,
+    url: str,
+    headers: Vec<HttpHeader>,
+    body: Option<str>,
+    timeout_ms: u64,
+    allow_http: bool,
+    allow_private: bool,
+) -> Option<HttpResponse> needs { std.sys.Host } {
+    let req = if method == "POST" {
+        http.ClientRequest.post(url)
+    } else {
+        http.ClientRequest.get(url)
+    }
+    let with_headers = req
+    for header in headers {
+        with_headers = try { with_headers.with_header(header.name, header.value)? } catch {
+            http.InvalidHeader.EmptyName => return .None,
+            http.InvalidHeader.BadNameByte { .. } => return .None,
+            http.InvalidHeader.BadValueByte { .. } => return .None,
+            http.InvalidHeader.EmptyBearerToken => return .None,
+        }
+    }
+    let with_body = with_headers
+    if body is .Some(data) {
+        if method == "POST" {
+            with_body = with_body.with_json_body(data)
+        } else {
+            with_body = with_body.with_text_body(data)
+        }
+    }
+    let timeout = http.ClientTimeout {
+        connect_ms: timeout_ms,
+        headers_ms: timeout_ms,
+        total_ms: timeout_ms,
+        idle_ms: timeout_ms,
+    }
+    let request = with_body.with_timeout(timeout)
+    let config = http.ClientFetchConfig {
+        allow_http,
+        allow_private_ips: allow_private,
+    }
+    provide { http.DnsLookup, http.ClientFetch(config) } {
+        let outcome: Option<HttpResponse> = try {
+            let response = http.Client.execute(request)?
+            let text = response.text()?
+            .Some(HttpResponse { status: response.status, text })
+        } catch {
+            http.ClientError.Request { .. } => .None,
+            http.ClientError.Response { .. } => .None,
+        }
+        outcome
+    }
+}

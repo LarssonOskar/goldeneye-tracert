@@ -92,3 +92,21 @@ pub fn fit_camera(points: Vec<GeoPoint>, aspect: f64) -> MapCamera {
     }
 }
 
+
+pub fn smooth_camera(current: MapCamera, target: MapCamera, dt_ms: f64, tau_ms: f64) -> MapCamera {
+    let alpha = 1.0 - (-max_f64(0.0, dt_ms) / max_f64(1.0, tau_ms)).exp()
+    let current_log = max_f64(1.0, current.lon_span).ln()
+    let target_log = max_f64(1.0, target.lon_span).ln()
+    let lon_span = (current_log + (target_log - current_log) * alpha).exp()
+
+    let mut_delta_lon = target.lon - current.lon
+    if mut_delta_lon > 180.0 {
+        mut_delta_lon -= 360.0
+    }
+    if mut_delta_lon < -180.0 {
+        mut_delta_lon += 360.0
+    }
+    let lon = normalize_lon(current.lon + mut_delta_lon * alpha)
+    let lat = current.lat + (target.lat - current.lat) * alpha
+    MapCamera { lon, lat, lon_span }
+}

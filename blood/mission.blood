@@ -1,0 +1,271 @@
+namespace goldeneye
+
+pub fn node_from_hop(hop: HopLine) -> NodeInfo {
+    let local = match hop.ip {
+        .Some(ip) => !is_public_ip(ip),
+        .None => false,
+    }
+    let alternates = Vec.with_capacity<AlternateNode>(hop.replies.len())
+    for reply in hop.replies {
+        let primary = match hop.ip {
+            .Some(value) => reply.ip == value,
+            .None => false,
+        }
+        if !primary {
+            alternates.push(AlternateNode {
+                ip: reply.ip.clone(),
+                rtt_ms: reply.rtt_ms,
+            })
+        }
+    }
+    let reply_count = max_u64_mission(1, hop.replies.len())
+    NodeInfo {
+        ttl: .Some(hop.ttl),
+        ip: hop.ip.clone(),
+        rtt_ms: hop.rtt_ms,
+        timed_out: hop.timed_out,
+        local,
+        reply_count: .Some(reply_count),
+        alternates,
+        alternates_present: true,
+    }
+}
+
+fn max_u64_mission(a: u64, b: u64) -> u64 {
+    if a > b { a } else { b }
+}
+
+pub fn node_from_geo(move geo: GeoResult) -> NodeInfo {
+    NodeInfo {
+        ip: .Some(geo.ip),
+        city: geo.city,
+        country: geo.country,
+        country_code: geo.country_code,
+        org: geo.org,
+        asn: geo.asn,
+        lat: geo.lat,
+        lon: geo.lon,
+    }
+}
+
+pub fn add_log(mut state: MissionState, kind: LogKind, text: str, now: f64) {
+    let at = max_f64(0.0, now - state.started_at)
+    state.logs.push(LogLine { at, kind, text: text.clone() })
+    if state.logs.len() > 200 {
+        let _removed = state.logs.remove(0) catch { std.NotFound { .. } => LogLine { at: 0.0, kind: .Sys, text: "" } }
+    }
+}
+
+pub fn add_hop(mut state: MissionState, hop: NodeInfo, now: f64) {
+    for existing in state.hops {
+        if existing.ttl == hop.ttl {
+            return
+        }
+    }
+    let ttl_value: u64 = match hop.ttl {
+        .Some(value) => value,
+        .None => 0,
+    }
+    let ttl_text = pad2_u64(ttl_value)
+    if hop.timed_out {
+        add_log(mut state, .Warn, "HOP $ttl_text  NO RESPONSE", now)
+    } else if hop.local {
+        let ip_text = match hop.ip {
+            .Some(value) => value.clone(),
+            .None => "--",
+        }
+        add_log(mut state, .Trace, "HOP $ttl_text  $ip_text  LOCAL SEGMENT", now)
+    } else {
+        let ip_text = match hop.ip {
+            .Some(value) => value.clone(),
+            .None => "--",
+        }
+        let rtt_text = match hop.rtt_ms {
+            .Some(value) => fmt_fixed(value, 1),
+            .None => "--",
+        }
+        let extra_paths: u64 = match hop.reply_count {
+            .Some(value) => if value > 1 { value - 1 } else { 0 },
+            .None => 0,
+        }
+        let text = "HOP $ttl_text  $ip_text  $rtt_text ms"
+        if extra_paths > 0 {
+            text.push("  +$extra_paths ECMP")
+        }
+        add_log(mut state, .Trace, text, now)
+    }
+    if hop.city is .Some(city_name) {
+        let upper_city = std.text.ascii_upper_str(city_name)
+        let cc = match hop.country_code {
+            .Some(value) => value.clone(),
+            .None => "",
+        }
+        let coords = match hop.lat {
+            .Some(lat) => match hop.lon {
+                .Some(lon) => format_coordinate(GeoPoint { lat, lon }),
+                .None => "",
+            },
+            .None => "",
+        }
+        let text = "NODE $ttl_text  $upper_city $cc  $coords"
+        add_log(mut state, .Geo, std.text.trim(text), now)
+    }
+    state.hops.push(hop.clone())
+    state.active_hop = state.hops.len().to_i64() - 1
+}
+
+pub fn apply_geo(mut state: MissionState, ip: str, geo: GeoResult, now: f64) -> bool {
+    for hop_index in 0..state.hops.len() {
+        let matches = match state.hops[hop_index].ip {
+            .Some(value) => value == ip,
+            .None => false,
+        }
+        if matches {
+            let hop = state.hops[hop_index].clone()
+            let next = NodeInfo {
+                city: geo.city.clone(),
+                country: geo.country.clone(),
+                country_code: geo.country_code.clone(),
+                org: geo.org.clone(),
+                asn: geo.asn.clone(),
+                lat: geo.lat,
+                lon: geo.lon,
+                ..hop
+            }
+            if geo.city is .Some(city_name) {
+                let upper_city = std.text.ascii_upper_str(city_name)
+                let cc = match geo.country_code {
+                    .Some(value) => value.clone(),
+                    .None => "",
+                }
+                let coords = match geo.lat {
+                    .Some(lat) => match geo.lon {
+                        .Some(lon) => format_coordinate(GeoPoint { lat, lon }),
+                        .None => "COORDINATES UNAVAILABLE",
+                    },
+                    .None => "COORDINATES UNAVAILABLE",
+                }
+                add_log(mut state, .Geo, "GEO LOCK  $upper_city $cc  $coords", now)
+            }
+            state.hops.items.set(hop_index, next)
+            return true
+        }
+    }
+    for hop_index in 0..state.hops.len() {
+        let hop = state.hops[hop_index].clone()
+        let alternates = hop.alternates.clone()
+        let mut_found = false
+        for alt_index in 0..alternates.len() {
+            if alternates[alt_index].ip == ip {
+                let alt = alternates[alt_index].clone()
+                let next_alt = AlternateNode {
+                    city: geo.city.clone(),
+                    country_code: geo.country_code.clone(),
+                    lat: geo.lat,
+                    lon: geo.lon,
+                    ..alt
+                }
+                alternates.items.set(alt_index, next_alt)
+                mut_found = true
+            }
+        }
+        if mut_found {
+            let next_hop = NodeInfo { alternates, ..hop }
+            state.hops.items.set(hop_index, next_hop)
+            return true
+        }
+    }
+    false
+}
+
+pub fn target_reached(state: MissionState) -> bool {
+    let target = match state.target_ip {
+        .Some(value) => value,
+        .None => return false,
+    }
+    for hop in state.hops {
+        if hop.ip is .Some(ip) {
+            if ip == target {
+                return true
+            }
+        }
+        for alt in hop.alternates {
+            if alt.ip == target {
+                return true
+            }
+        }
+    }
+    false
+}
+
+pub fn create_mission(target: str, now: f64, demo: bool) -> MissionState {
+    let logs = Vec.with_capacity<LogLine>(2)
+    logs.push(LogLine { at: 0.0, kind: .Sys, text: "ORBITAL ARRAY ONLINE // SAT-06" })
+    let target_upper = std.text.ascii_upper_str(target)
+    logs.push(LogLine { at: 0.0, kind: .Sys, text: "TRACE INITIATED // $target_upper" })
+    MissionState {
+        target: target.clone(),
+        target_ip: .None,
+        origin: .None,
+        hops: Vec.new<NodeInfo>(),
+        phase: .Tracing,
+        paused: false,
+        started_at: now,
+        finished_at: .None,
+        trace_complete: false,
+        reveal: 0.0,
+        active_hop: -1,
+        logs,
+        demo,
+        error: .None,
+    }
+}
+
+pub fn create_demo_state(now: f64) -> MissionState {
+    let template = demo_mission()
+    let state = create_mission(template.target.clone(), now, true)
+    state.target_ip = template.target_ip.clone()
+    state.origin = template.origin.clone()
+    let logs = Vec.with_capacity<LogLine>(2)
+    logs.push(LogLine { at: 0.0, kind: .Sys, text: "ORBITAL ARRAY ONLINE // SAT-06" })
+    logs.push(LogLine { at: 0.0, kind: .Sys, text: "DEMO UPLINK // SIMULATED ROUTE" })
+    state.logs = logs
+    state
+}
+
+pub fn active_node_for_state(
+    state: MissionState,
+    stations: [i64],
+    active_index: u64,
+) -> Option<NodeInfo> {
+    if stations.len() > 0 {
+        if station_at(state, stations, active_index) is .Some(node) {
+            return .Some(node)
+        }
+    }
+    if state.hops.len() > 0 {
+        return state.hops.get_cloned(state.hops.len() - 1)
+    }
+    state.origin.clone()
+}
+
+pub fn phase_to_string(phase: MissionPhase) -> str {
+    match phase {
+        .Tracing => "tracing",
+        .Locked => "locked",
+        .Incomplete => "incomplete",
+        .Error => "error",
+    }
+}
+
+pub fn log_kind_to_string(kind: LogKind) -> str {
+    match kind {
+        .Sys => "sys",
+        .Trace => "trace",
+        .Geo => "geo",
+        .Warn => "warn",
+        .Ok => "ok",
+        .Err => "err",
+        .Spike => "spike",
+    }
+}

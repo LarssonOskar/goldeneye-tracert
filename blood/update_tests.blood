@@ -1,0 +1,48 @@
+namespace goldeneye
+
+test "version comparison matches semantic ordering" {
+    assert compare_versions("v0.6.0", "0.5.2") == 1
+    assert compare_versions("0.5.2", "v0.5.2") == 0
+    assert compare_versions("0.5.1", "0.5.2") == -1
+    assert is_newer_version("1.0.0", "0.9.9")
+    assert !is_newer_version("0.5.2", "0.5.2")
+    assert normalize_version(" v0.7.7") == "0.7.7"
+
+    let steps = update_steps()
+    assert steps.len() == 2
+    assert steps[0].command == "brew"
+    assert steps[0].args.len() == 1 && steps[0].args[0] == "update"
+    assert steps[1].args.len() == 2
+    assert steps[1].args[0] == "upgrade"
+    assert steps[1].args[1] == "goldeneye-tracert"
+}
+
+test "parses geolocation payloads" {
+    let batch = parse_ipapi_batch("[{\"status\":\"success\",\"query\":\"203.0.113.7\",\"country\":\"Japan\",\"countryCode\":\"jp\",\"city\":\"Tokyo\",\"lat\":35.6762,\"lon\":139.6503,\"isp\":\"Relay ISP\",\"org\":\"GoldenEye Relay\",\"as\":\"AS64500 GoldenEye Relay\"},{\"status\":\"fail\",\"query\":\"1.2.3.4\"}]") ?? return
+    assert batch.len() == 1
+    let row = batch[0].clone()
+    assert row.ip == "203.0.113.7"
+    assert (row.city ?? "") == "Tokyo"
+    assert (row.country_code ?? "") == "JP"
+    assert (row.org ?? "") == "GoldenEye Relay"
+    assert (row.asn ?? "") == "AS64500"
+    assert (row.lat ?? 0.0) == 35.6762
+    assert (row.lon ?? 0.0) == 139.6503
+
+    let who = parse_ipwho("{\"success\":true,\"ip\":\"1.1.1.1\",\"country\":\"Australia\",\"country_code\":\"au\",\"city\":\"Sydney\",\"latitude\":-33.8688,\"longitude\":151.2093,\"connection\":{\"asn\":13335,\"org\":\"Cloudflare\"}}") ?? return
+    assert who.ip == "1.1.1.1"
+    assert (who.city ?? "") == "Sydney"
+    assert (who.country_code ?? "") == "AU"
+    assert (who.org ?? "") == "Cloudflare"
+    assert (who.asn ?? "") == "AS13335"
+    assert (who.lat ?? 0.0) == -33.8688
+
+    let origin_geo = parse_ifconfig("{\"ip\":\"94.234.75.244\",\"country\":\"Sweden\",\"country_iso\":\"se\",\"city\":\"Stockholm\",\"latitude\":59.3293,\"longitude\":18.0686,\"asn\":\"AS2119\",\"asn_org\":\"Telenor\"}") ?? return
+    assert origin_geo.ip == "94.234.75.244"
+    assert (origin_geo.country_code ?? "") == "SE"
+    assert (origin_geo.asn ?? "") == "AS2119"
+    assert (origin_geo.org ?? "") == "Telenor"
+
+    assert (parse_ipify_ip("{\"ip\":\"94.234.75.244\"}") ?? "") == "94.234.75.244"
+    assert parse_ipapi_batch("not json").is_none()
+}

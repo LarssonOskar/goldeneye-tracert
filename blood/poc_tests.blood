@@ -102,3 +102,54 @@ test "renders complete frames at standard and compact sizes" {
     assert compact.contains("TELEMETRY")
     assert compact.contains("TARGET LOCKED")
 }
+
+test "camera fitting and smoothing match the TypeScript behavior" {
+    let stockholm = GeoPoint { lat: 59.3293, lon: 18.0686 }
+    let copenhagen = GeoPoint { lat: 55.6761, lon: 12.5683 }
+    let new_york = GeoPoint { lat: 40.7128, lon: -74.006 }
+    let aspect: f64 = 2.6
+
+    let single = Vec.with_capacity<GeoPoint>(1)
+    single.push(stockholm)
+    let city_camera = fit_camera(single, aspect)
+    assert city_camera.lon_span >= 16.0 && city_camera.lon_span <= 20.0
+    let city_bounds = camera_bounds(city_camera, aspect)
+    assert city_bounds.west < stockholm.lon && city_bounds.east > stockholm.lon
+    assert city_bounds.south < stockholm.lat && city_bounds.north > stockholm.lat
+
+    let route = Vec.with_capacity<GeoPoint>(3)
+    route.push(stockholm)
+    route.push(copenhagen)
+    route.push(new_york)
+    let route_camera = fit_camera(route, aspect)
+    assert route_camera.lon_span > 100.0
+
+    let wide = Vec.with_capacity<GeoPoint>(2)
+    wide.push(GeoPoint { lat: 21.3, lon: -157.8 })
+    wide.push(GeoPoint { lat: 35.7, lon: 139.7 })
+    let world = fit_camera(wide, aspect)
+    assert world.lon_span == WORLD_CAMERA.lon_span
+
+    let target = MapCamera { lon: stockholm.lon, lat: stockholm.lat, lon_span: 18.0 }
+    let mid = smooth_camera(WORLD_CAMERA, target, 400.0, 650.0)
+    let later = smooth_camera(mid, target, 1600.0, 650.0)
+    assert mid.lon_span < WORLD_CAMERA.lon_span && mid.lon_span > target.lon_span
+    assert later.lon_span < mid.lon_span
+    assert (later.lon - target.lon).abs() < 1.0
+}
+
+test "renders boot frames at fixed clocks" {
+    let boot = render_boot(132, 44, false, 2700.0, 1000.0, .Gold, "goldeneye.example")
+    let lines = std.text.lines(boot)
+    assert lines.len() == 44
+    for line in lines {
+        assert line.char_count() == 132
+    }
+    assert boot.contains("BOOT SEQUENCE")
+    assert boot.contains("GOLDENEYE")
+    assert boot.contains("TRACEROUTE") == false
+    assert boot.contains("TARGET  GOLDENEYE.EXAMPLE")
+    assert boot.contains("LINK ESTABLISHED") == false
+    let done = render_boot(132, 44, false, 3400.0, 1000.0, .Ice, "goldeneye.example")
+    assert done.contains("LINK ESTABLISHED")
+}

@@ -1,0 +1,289 @@
+namespace goldeneye
+
+pub struct UpdateInfo {
+    pub current: str
+    pub latest: str
+    pub url: str
+}
+
+pub struct UpdateCache {
+    pub checked_at: f64
+    pub latest: str
+    pub url: str
+}
+
+pub struct UpdateStep {
+    pub command: str
+    pub args: Vec<str>
+}
+
+const UPDATE_CACHE_TTL_MS: f64 = 86_400_000.0
+const RELEASES_API: str = "https://api.github.com/repos/LarssonOskar/goldeneye-tracert/releases/latest"
+const RELEASES_PAGE: str = "https://github.com/LarssonOskar/goldeneye-tracert/releases/latest"
+
+fn strip_leading_v(value: str) -> str {
+    let trimmed = std.text.trim(value)
+    if trimmed.len() > 0 && (trimmed.byte(0) == 'v' || trimmed.byte(0) == 'V') {
+        slice_from_byte(trimmed, 1)
+    } else {
+        trimmed
+    }
+}
+
+pub fn normalize_version(value: str) -> str {
+    strip_leading_v(value)
+}
+
+fn parse_version_parts(value: str) -> Vec<u64> {
+    let normalized = normalize_version(value)
+    let parts = Vec.with_capacity<u64>(4)
+    let mut_start: u64 = 0
+    let i: u64 = 0
+    while i <= normalized.len() {
+        let at_end = i == normalized.len()
+        let sep = if at_end {
+            false
+        } else {
+            let b = normalized.byte(i)
+            b == '.' || b == '-' || b == '+'
+        }
+        if at_end || sep {
+            let mut_end = mut_start
+            while mut_end < i && normalized.byte(mut_end) >= '0' && normalized.byte(mut_end) <= '9' {
+                mut_end += 1
+            }
+            let parsed: u64 = if mut_end > mut_start {
+                let text = slice_bytes_range(normalized, mut_start, mut_end)
+                try { std.num.parse_u64(text)? } catch { std.Malformed { .. } => 0, std.Overflow { .. } => 0 }
+            } else {
+                0
+            }
+            parts.push(parsed)
+            mut_start = i + 1
+        }
+        i += 1
+    }
+    parts
+}
+
+pub fn compare_versions(a: str, b: str) -> i64 {
+    let left = parse_version_parts(a)
+    let right = parse_version_parts(b)
+    let length = max_u64(max_u64(left.len(), right.len()), 3)
+    for i in 0..length {
+        let l: u64 = if i < left.len() { left[i] } else { 0 }
+        let r: u64 = if i < right.len() { right[i] } else { 0 }
+        if l != r {
+            return if l > r { 1 } else { -1 }
+        }
+    }
+    0
+}
+
+fn max_u64(a: u64, b: u64) -> u64 {
+    if a > b { a } else { b }
+}
+
+pub fn is_newer_version(latest: str, current: str) -> bool {
+    compare_versions(latest, current) > 0
+}
+
+pub fn default_update_cache_path() -> str needs { std.sys.Env } {
+    let home = match std.sys.home_dir() {
+        .Some(value) => value,
+        .None => ".",
+    }
+    let cache = std.path.join(home, ".cache")
+    let app = std.path.join(cache, "goldeneye-tracert")
+    std.path.join(app, "update.json")
+}
+
+fn parse_update_cache(text: str) -> Option<UpdateCache> {
+    let outcome: Option<UpdateCache> = try {
+        let c = std.json.Cursor.new(text)
+        let checked = match c.opt_f64("checkedAt")? {
+            .Some(value) => value,
+            .None => return .None,
+        }
+        let latest = match c.opt_str("latest")? {
+            .Some(value) => value,
+            .None => return .None,
+        }
+        let url = match c.opt_str("url")? {
+            .Some(value) => value,
+            .None => return .None,
+        }
+        .Some(UpdateCache { checked_at: checked, latest, url })
+    } catch { std.json.Bad { .. } => .None }
+    outcome
+}
+
+fn read_update_cache(path: str) -> Option<UpdateCache> needs { std.sys.Fs } {
+    let text = try { std.sys.Fs.read_text(path)? } catch {
+        std.sys.IoError { .. } => return .None,
+        std.Malformed { .. } => return .None,
+    }
+    parse_update_cache(text)
+}
+
+fn write_update_cache(path: str, cache: UpdateCache) needs { std.sys.Fs } {
+    let dir = try { std.path.parent(path)? } catch { std.NotFound { .. } => return }
+    std.sys.Fs.make_dir_all(dir) catch { std.sys.IoError { .. } => return }
+    let out = "{\"checkedAt\":"
+    push_json_number(mut out, cache.checked_at)
+    out.push(",\"latest\":")
+    push_json_string(mut out, cache.latest)
+    out.push(",\"url\":")
+    push_json_string(mut out, cache.url)
+    out.push("}")
+    std.sys.write_text(path, out) catch { std.sys.IoError { .. } => return }
+}
+
+fn info_from_cache(cache: UpdateCache, current_version: str) -> Option<UpdateInfo> {
+    if is_newer_version(cache.latest, current_version) {
+        .Some(UpdateInfo {
+            current: current_version.clone(),
+            latest: normalize_version(cache.latest),
+            url: cache.url.clone(),
+        })
+    } else {
+        .None
+    }
+}
+
+fn is_numeric_version(value: str) -> bool {
+    if value.len() == 0 {
+        return false
+    }
+    let first = value.byte(0)
+    if first < '0' || first > '9' {
+        return false
+    }
+    let byte_i: u64 = 0
+    while byte_i < value.len() {
+        let b = value.byte(byte_i)
+        if b == '.' {
+            if byte_i == 0 || byte_i + 1 >= value.len() {
+                return false
+            }
+            let prev = value.byte(byte_i - 1)
+            let next = value.byte(byte_i + 1)
+            if prev < '0' || prev > '9' || next < '0' || next > '9' {
+                return false
+            }
+        } else if b < '0' || b > '9' {
+            return false
+        }
+        byte_i += 1
+    }
+    true
+}
+
+pub fn check_for_update(current_version: str) -> Option<UpdateInfo> needs { std.sys.Host } {
+    let now = now_ms()
+    let cache_path = default_update_cache_path()
+    let cached = read_update_cache(cache_path)
+    if cached is .Some(value) {
+        if now - value.checked_at < UPDATE_CACHE_TTL_MS {
+            return info_from_cache(value, current_version)
+        }
+    }
+    let headers = Vec.with_capacity<HttpHeader>(2)
+    headers.push(HttpHeader { name: "Accept", value: "application/vnd.github+json" })
+    headers.push(HttpHeader { name: "User-Agent", value: "goldeneye-tracert" })
+    let fetched = http_fetch("GET", RELEASES_API, headers, .None, 2000, false, false)
+    match fetched {
+        .Some(response) => {
+            if response.status < 200 || response.status >= 300 {
+                return match cached {
+                    .Some(value) => info_from_cache(value, current_version),
+                    .None => .None,
+                }
+            }
+            let parsed = parse_release(response.text)
+            match parsed {
+                .Some(release) => {
+                    let latest = normalize_version(release.tag)
+                    if !is_numeric_version(latest) {
+                        return match cached {
+                            .Some(value) => info_from_cache(value, current_version),
+                            .None => .None,
+                        }
+                    }
+                    let url = if release.url.len() > 0 { release.url } else { RELEASES_PAGE }
+                    write_update_cache(cache_path, UpdateCache { checked_at: now, latest: latest.clone(), url: url.clone() })
+                    if is_newer_version(latest, current_version) {
+                        .Some(UpdateInfo { current: current_version.clone(), latest, url })
+                    } else {
+                        .None
+                    }
+                }
+                .None => match cached {
+                    .Some(value) => info_from_cache(value, current_version),
+                    .None => .None,
+                },
+            }
+        }
+        .None => match cached {
+            .Some(value) => info_from_cache(value, current_version),
+            .None => .None,
+        },
+    }
+}
+
+struct ReleaseData {
+    tag: str
+    url: str
+}
+
+fn parse_release(text: str) -> Option<ReleaseData> {
+    let outcome: Option<ReleaseData> = try {
+        let c = std.json.Cursor.new(text)
+        let tag = c.opt_str("tag_name")? ?? ""
+        let url = c.opt_str("html_url")? ?? ""
+        .Some(ReleaseData { tag, url })
+    } catch { std.json.Bad { .. } => .None }
+    outcome
+}
+
+pub fn update_steps() -> Vec<UpdateStep> {
+    let steps = Vec.with_capacity<UpdateStep>(2)
+    let first = Vec.with_capacity<str>(1)
+    first.push("update")
+    steps.push(UpdateStep { command: "brew", args: first })
+    let second = Vec.with_capacity<str>(2)
+    second.push("upgrade")
+    second.push("goldeneye-tracert")
+    steps.push(UpdateStep { command: "brew", args: second })
+    steps
+}
+
+pub fn run_brew_update() -> u8 needs { std.sys.Process } {
+    for step in update_steps() {
+        let argv = Vec.with_capacity<std.bytes.Bytes>(step.args.len() + 1)
+        let program = std.bytes.Bytes.new()
+        program.push_str(step.command)
+        argv.push(program)
+        for arg in step.args {
+            let bytes = std.bytes.Bytes.new()
+            bytes.push_str(arg)
+            argv.push(bytes)
+        }
+        let raw = std.sys.RawCommand.new(argv)
+        let options = std.sys.SpawnOptions {
+            stdin: .Inherit,
+            stdout: .Inherit,
+            stderr: .Inherit,
+            own_group: false,
+            reset_sigpipe: false,
+        }
+        let exit = try { std.sys.run_raw_inherit(raw, options)? } catch {
+            std.sys.IoError { .. } => return 1,
+        }
+        match exit {
+            .Code { code } => if code != 0u8 { return code },
+            _ => return 1,
+        }
+    }
+    0
+}

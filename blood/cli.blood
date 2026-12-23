@@ -1,0 +1,108 @@
+namespace goldeneye
+
+pub struct CliConfig {
+    pub target: Option<str> = .None
+    pub demo: bool = false
+    pub max_hops: u64 = 30
+    pub theme: ThemeName = .Gold
+    pub protocol: TraceProtocol = .Icmp
+    pub once: bool = false
+    pub json: bool = false
+    pub color: bool = false
+    pub no_color: bool = false
+    pub geo: bool = true
+    pub beep: bool = false
+    pub update: bool = false
+    pub update_check: bool = true
+    pub help: bool = false
+    pub version: bool = false
+    pub width: Option<i64> = .None
+    pub height: Option<i64> = .None
+    pub now_opt: Option<f64> = .None
+}
+
+fn protocol_upper(protocol: TraceProtocol) -> str {
+    if protocol == .Icmp { "ICMP" } else { "UDP" }
+}
+
+pub fn run_mission_once(
+    target: str,
+    max_hops: u64,
+    protocol: TraceProtocol,
+    use_geo: bool,
+) -> Result<MissionState, str> needs { std.sys.Host } {
+    let now = now_ms()
+    let state = create_mission(target.clone(), now, false)
+    add_log(mut state, .Sys, "PROBE MODE // ${protocol_upper(protocol)}", now)
+    let provider = geo_provider_new()
+
+    let outcome = run_trace_sync(target, max_hops, protocol)
+    if outcome.error is .Some(message) {
+        return .Err(message)
+    }
+    if outcome.header is .Some(header) {
+        state.target_ip = .Some(header.ip.clone())
+    }
+    for hop in outcome.hops {
+        add_hop(mut state, node_from_hop(hop), now_ms())
+    }
+    state.trace_complete = true
+    state.finished_at = .Some(now_ms())
+    if outcome.header is .Some(header) {
+        state.target_ip = .Some(header.ip.clone())
+    }
+    add_log(mut state, .Sys, "TRACE COMPLETE", now_ms())
+
+    if use_geo {
+        let public_ips = Vec.with_capacity<str>(state.hops.len() * 2)
+        for hop in state.hops {
+            if hop.ip is .Some(ip) {
+                if is_public_ip(ip) {
+                    public_ips.push(ip.clone())
+                }
+            }
+            for alt in hop.alternates {
+                if is_public_ip(alt.ip) {
+                    public_ips.push(alt.ip.clone())
+                }
+            }
+        }
+        if public_ips.len() > 0 {
+            let geo_map = geo_lookup(mut provider, public_ips)
+            for pair in geo_map.entries() {
+                apply_geo(mut state, pair.0, pair.1.clone(), now_ms())
+            }
+        }
+        if geo_locate_self(mut provider) is .Some(origin_geo) {
+            let city_name = origin_geo.city.clone()
+            let cc = match origin_geo.country_code {
+                .Some(value) => value.clone(),
+                .None => "",
+            }
+            state.origin = .Some(node_from_geo(move origin_geo))
+            if city_name is .Some(value) {
+                let upper = std.text.ascii_upper_str(value)
+                add_log(mut state, .Geo, "ORIGIN  $upper $cc", now_ms())
+            }
+        }
+    }
+
+    let stations = route_stations(state)
+    if stations.len() > 1 {
+        state.reveal = (stations.len() - 1).to_f64()
+    } else {
+        state.reveal = 0.0
+    }
+    state.active_hop = state.hops.len().to_i64() - 1
+    if state.finished_at.is_none() {
+        state.finished_at = .Some(now_ms())
+    }
+    if target_reached(state) {
+        state.phase = .Locked
+        add_log(mut state, .Ok, "TARGET LOCKED // ORBITAL SOLUTION CONVERGED", now_ms())
+    } else {
+        state.phase = .Incomplete
+        add_log(mut state, .Warn, "TRACE ENDED // TARGET NOT REACHED", now_ms())
+    }
+    .Ok(state)
+}

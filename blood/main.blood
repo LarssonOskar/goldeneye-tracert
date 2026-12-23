@@ -52,54 +52,77 @@ fn terminal_size() -> (i64, i64) needs { std.sys.Stdio, std.sys.Tty } {
 
 fn help_text() -> str {
     """
-GOLDENEYE TRACERT — Blood proof of concept (demo frame renderer)
+GOLDENEYE TRACERT — orbital route telemetry for your terminal
 
 Usage:
-  goldeneye --demo --once [options]
+  goldeneye-tracert <host> [options]
+  goldeneye-tracert --demo
 
 Options:
-  -d, --demo            use the deterministic round-the-world demo mission
-      --once            render one frame and exit
+  -d, --demo            simulate a round-the-world trace
+  -m, --max-hops <n>    maximum hops (default 30)
   -t, --theme <name>    gold, green or ice (default gold)
-      --width <cols>    override terminal width (min 40)
-      --height <rows>   override terminal height (min 16)
+      --protocol <name> icmp or udp (default: icmp on macOS/Windows, udp on Linux)
+      --once            render one frame and exit
+      --json            print the mission state as JSON
+      --no-geo          skip geolocation lookups
       --no-color        disable ANSI colors
-      --now <ms>        fixed clock in milliseconds (golden tests)
+      --beep            beep when the target is locked
+      --update          update goldeneye-tracert through Homebrew
+      --no-update-check disable the daily GitHub release check
+      --width <cols>    override terminal width (testing)
+      --height <rows>   override terminal height (testing)
   -h, --help            show this help
   -v, --version         show version
+
+Native Blood build (0.0.19): no Node.js runtime required.
+Press Q to quit, SPACE to pause, R to retrace, N (or /) for a new target, T to cycle the theme.
+When an update is available, press U to run the Homebrew upgrade.
 """
 }
 
-pub fn main() -> u8 needs { std.sys.Tty, std.sys.Env, std.sys.Stdio, std.sys.Clock } {
+pub fn main() -> u8 needs { std.sys.Host, std.os.Libc } {
     let args = std.os.args()
-    let demo = false
-    let once = false
-    let no_color = false
-    let json = false
-    let help = false
-    let version = false
-    let theme: ThemeName = .Gold
-    let width_opt: Option<i64> = .None
-    let height_opt: Option<i64> = .None
-    let now_opt: Option<f64> = .None
-
+    if args.len() >= 2 && args[0] == "--snapshot" {
+        match render_snapshot(args[1]) {
+            .Some(frame) => {
+                let out = frame
+                out.push("\n")
+                std.sys.Stdio.write_out(out) catch { std.sys.IoError { .. } => return 1 }
+                return 0
+            }
+            .None => return 1,
+        }
+    }
+    let cfg = CliConfig {
+        protocol: if std.os.target() == .Linux { .Udp } else { .Icmp },
+        update_check: true,
+        geo: true,
+        color: false,
+    }
     let i: u64 = 0
     while i < args.len() {
         let arg = args[i]
         if arg == "--demo" || arg == "-d" {
-            demo = true
+            cfg.demo = true
         } else if arg == "--once" {
-            once = true
+            cfg.once = true
         } else if arg == "--no-color" {
-            no_color = true
-        } else if arg == "--no-geo" || arg == "--no-update-check" || arg == "--beep" {
-            // Accepted for CLI compatibility; this proof of concept runs offline.
+            cfg.no_color = true
+        } else if arg == "--no-geo" {
+            cfg.geo = false
+        } else if arg == "--no-update-check" {
+            cfg.update_check = false
+        } else if arg == "--beep" {
+            cfg.beep = true
         } else if arg == "--json" {
-            json = true
+            cfg.json = true
         } else if arg == "--help" || arg == "-h" {
-            help = true
+            cfg.help = true
         } else if arg == "--version" || arg == "-v" {
-            version = true
+            cfg.version = true
+        } else if arg == "--update" {
+            cfg.update = true
         } else if arg == "--theme" || arg == "-t" {
             i += 1
             if i >= args.len() {
@@ -107,16 +130,16 @@ pub fn main() -> u8 needs { std.sys.Tty, std.sys.Env, std.sys.Stdio, std.sys.Clo
                 return 1
             }
             match parse_theme_name(args[i]) {
-                .Some(value) => theme = value,
+                .Some(value) => cfg.theme = value,
                 .None => {
                     std.sys.Stdio.eprintln("goldeneye: Unknown theme \"${args[i]}\". Choose gold, green or ice.")
                     return 1
                 }
             }
         } else if std.text.starts_with(arg, "--theme=") {
-            let raw = slice_from(arg, 8)
+            let raw = slice_from_byte(arg, 8)
             match parse_theme_name(raw) {
-                .Some(value) => theme = value,
+                .Some(value) => cfg.theme = value,
                 .None => {
                     std.sys.Stdio.eprintln("goldeneye: Unknown theme \"$raw\". Choose gold, green or ice.")
                     return 1
@@ -137,17 +160,17 @@ pub fn main() -> u8 needs { std.sys.Tty, std.sys.Env, std.sys.Stdio, std.sys.Clo
                     std.sys.Stdio.eprintln("goldeneye: --width must be at least 40.")
                     return 1
                 }
-                width_opt = .Some(value.floor().to_i64())
+                cfg.width = .Some(value.floor().to_i64())
             } else {
                 if parsed.is_none() || value < 16.0 {
                     std.sys.Stdio.eprintln("goldeneye: --height must be at least 16.")
                     return 1
                 }
-                height_opt = .Some(value.floor().to_i64())
+                cfg.height = .Some(value.floor().to_i64())
             }
         } else if std.text.starts_with(arg, "--width=") || std.text.starts_with(arg, "--height=") {
             let is_width = std.text.starts_with(arg, "--width=")
-            let raw = slice_from(arg, if is_width { 8 } else { 9 })
+            let raw = slice_from_byte(arg, if is_width { 8 } else { 9 })
             let parsed = parse_f64_arg(raw)
             let value: f64 = parsed ?? -1.0
             if is_width {
@@ -155,13 +178,60 @@ pub fn main() -> u8 needs { std.sys.Tty, std.sys.Env, std.sys.Stdio, std.sys.Clo
                     std.sys.Stdio.eprintln("goldeneye: --width must be at least 40.")
                     return 1
                 }
-                width_opt = .Some(value.floor().to_i64())
+                cfg.width = .Some(value.floor().to_i64())
             } else {
                 if parsed.is_none() || value < 16.0 {
                     std.sys.Stdio.eprintln("goldeneye: --height must be at least 16.")
                     return 1
                 }
-                height_opt = .Some(value.floor().to_i64())
+                cfg.height = .Some(value.floor().to_i64())
+            }
+        } else if arg == "--max-hops" || arg == "-m" {
+            i += 1
+            if i >= args.len() {
+                std.sys.Stdio.eprintln("goldeneye: option '$arg' argument missing")
+                return 1
+            }
+            let parsed = parse_f64_arg(args[i])
+            let value: f64 = parsed ?? 0.0
+            if parsed.is_none() || value < 1.0 || value > 64.0 {
+                std.sys.Stdio.eprintln("goldeneye: --max-hops must be between 1 and 64.")
+                return 1
+            }
+            cfg.max_hops = value.floor().to_u64()
+        } else if std.text.starts_with(arg, "--max-hops=") {
+            let raw = slice_from_byte(arg, 11)
+            let parsed = parse_f64_arg(raw)
+            let value: f64 = parsed ?? 0.0
+            if parsed.is_none() || value < 1.0 || value > 64.0 {
+                std.sys.Stdio.eprintln("goldeneye: --max-hops must be between 1 and 64.")
+                return 1
+            }
+            cfg.max_hops = value.floor().to_u64()
+        } else if arg == "--protocol" {
+            i += 1
+            if i >= args.len() {
+                std.sys.Stdio.eprintln("goldeneye: option '--protocol' argument missing")
+                return 1
+            }
+            let raw = args[i]
+            if raw == "icmp" {
+                cfg.protocol = .Icmp
+            } else if raw == "udp" {
+                cfg.protocol = .Udp
+            } else {
+                std.sys.Stdio.eprintln("goldeneye: Unknown protocol \"$raw\". Choose icmp or udp.")
+                return 1
+            }
+        } else if std.text.starts_with(arg, "--protocol=") {
+            let raw = slice_from_byte(arg, 11)
+            if raw == "icmp" {
+                cfg.protocol = .Icmp
+            } else if raw == "udp" {
+                cfg.protocol = .Udp
+            } else {
+                std.sys.Stdio.eprintln("goldeneye: Unknown protocol \"$raw\". Choose icmp or udp.")
+                return 1
             }
         } else if arg == "--now" {
             i += 1
@@ -170,66 +240,66 @@ pub fn main() -> u8 needs { std.sys.Tty, std.sys.Env, std.sys.Stdio, std.sys.Clo
                 return 1
             }
             match parse_f64_arg(args[i]) {
-                .Some(value) => now_opt = .Some(value),
+                .Some(value) => cfg.now_opt = .Some(value),
                 .None => {
                     std.sys.Stdio.eprintln("goldeneye: --now must be a finite number")
                     return 1
                 }
             }
         } else if std.text.starts_with(arg, "--now=") {
-            match parse_f64_arg(slice_from(arg, 6)) {
-                .Some(value) => now_opt = .Some(value),
+            match parse_f64_arg(slice_from_byte(arg, 6)) {
+                .Some(value) => cfg.now_opt = .Some(value),
                 .None => {
                     std.sys.Stdio.eprintln("goldeneye: --now must be a finite number")
                     return 1
                 }
             }
-        } else if arg == "--max-hops" || arg == "--protocol" {
-            i += 1
-            if i >= args.len() {
-                std.sys.Stdio.eprintln("goldeneye: option '$arg' argument missing")
-                return 1
-            }
-        } else if std.text.starts_with(arg, "--max-hops=") || std.text.starts_with(arg, "--protocol=") {
-            // Accepted for CLI compatibility; ignored by the demo.
-        } else if arg == "--update" {
-            std.sys.Stdio.eprintln("goldeneye: --update is not implemented in the Blood POC")
-            return 1
         } else if std.text.starts_with(arg, "-") && arg != "-" {
             std.sys.Stdio.eprintln("goldeneye: Unknown option '$arg'")
             return 1
         } else {
-            // Positional target; the Blood POC only renders the built-in demo mission.
+            if cfg.target.is_none() {
+                cfg.target = .Some(arg.clone())
+            }
         }
         i += 1
     }
 
-    if help {
+    if cfg.help {
         let text = help_text()
         text.push("\n")
         std.sys.Stdio.write_out(text) catch { std.sys.IoError { .. } => return 1 }
         return 0
     }
-    if version {
+    if cfg.version {
         std.sys.Stdio.write_out("goldeneye-tracert 0.7.7\n") catch { std.sys.IoError { .. } => return 1 }
         return 0
     }
-    if json {
-        std.sys.Stdio.eprintln("goldeneye: --json is not implemented in the Blood POC")
-        return 1
+    if cfg.update {
+        std.sys.Stdio.write_out("goldeneye-tracert 0.7.7 // updating through Homebrew\n") catch {
+            std.sys.IoError { .. } => return 1,
+        }
+        let code = run_brew_update()
+        if code == 0 {
+            std.sys.Stdio.write_out("Update complete. Restart goldeneye-tracert to use the new version.\n") catch {
+                std.sys.IoError { .. } => return 1,
+            }
+            return 0
+        }
+        std.sys.Stdio.eprintln("goldeneye: update failed. Run `brew update && brew upgrade goldeneye-tracert` manually.")
+        return code
     }
-    if !demo {
+    if !cfg.demo && cfg.target.is_none() {
         std.sys.Stdio.eprintln("goldeneye: missing target. Try --demo or --help.")
         return 1
     }
-
-    let (default_width, default_height) = terminal_size()
-    let width = width_opt ?? default_width
-    let height = height_opt ?? default_height
-
-    let now_value: f64 = match now_opt {
-        .Some(value) => value,
-        .None => (std.time.wall_ns() / 1_000_000).to_f64(),
+    if cfg.target is .Some(raw_target) && !cfg.demo {
+        let normalized = normalize_target(raw_target)
+        if normalized.len() == 0 {
+            std.sys.Stdio.eprintln("goldeneye: target is empty.")
+            return 1
+        }
+        cfg.target = .Some(normalized)
     }
 
     let has_no_color = std.sys.Env.var("NO_COLOR").is_some()
@@ -237,18 +307,79 @@ pub fn main() -> u8 needs { std.sys.Tty, std.sys.Env, std.sys.Stdio, std.sys.Clo
         .Some(value) => value == "1",
         .None => false,
     }
-    let color = !no_color && !has_no_color && (std.sys.Stdio.is_tty(1) || force_color)
+    cfg.color = !cfg.no_color && !has_no_color && (std.sys.Stdio.is_tty(1) || force_color)
+
+    let interactive = !cfg.once
+        && !cfg.json
+        && std.sys.Stdio.is_tty(0)
+        && std.sys.Stdio.is_tty(1)
+
+    if interactive {
+        return run_interactive(cfg)
+    }
+
+    let now_value: f64 = match cfg.now_opt {
+        .Some(value) => value,
+        .None => now_ms(),
+    }
+
+    if cfg.json {
+        let state_result: Result<MissionState, str> = if cfg.demo {
+            .Ok(demo_mission())
+        } else {
+            let target_text = match cfg.target {
+                .Some(value) => value.clone(),
+                .None => "",
+            }
+            run_mission_once(target_text, cfg.max_hops, cfg.protocol, cfg.geo)
+        }
+        match state_result {
+            .Ok(state) => {
+                let generated_at = match cfg.now_opt {
+                    .Some(value) => iso_time_from_ms(value),
+                    .None => current_iso_time(),
+                }
+                let json_text = format_mission_json(state, generated_at)
+                let out = json_text
+                out.push("\n")
+                std.sys.Stdio.write_out(out) catch { std.sys.IoError { .. } => return 1 }
+                return 0
+            }
+            .Err(message) => {
+                std.sys.Stdio.eprintln("goldeneye: $message")
+                return 1
+            }
+        }
+    }
+
+    let state_result: Result<MissionState, str> = if cfg.demo {
+        .Ok(demo_mission())
+    } else {
+        let target_text = match cfg.target {
+            .Some(value) => value.clone(),
+            .None => "",
+        }
+        run_mission_once(target_text, cfg.max_hops, cfg.protocol, cfg.geo)
+    }
+    let state = match state_result {
+        .Ok(value) => value,
+        .Err(message) => {
+            std.sys.Stdio.eprintln("goldeneye: $message")
+            return 1
+        }
+    }
+
+    let (default_width, default_height) = terminal_size()
+    let width = cfg.width ?? default_width
+    let height = cfg.height ?? default_height
 
     let mask = load_land_mask()
     if mask.len() != LAND_WIDTH * LAND_HEIGHT {
         std.sys.Stdio.eprintln("goldeneye: failed to decode the land mask")
         return 1
     }
-
-    let state = demo_mission()
-    let frame = render_frame(state, width, height, color, now_value, theme, mask)
+    let frame = render_frame(state, width, height, cfg.color, now_value, cfg.theme, mask)
     frame.push("\n")
     std.sys.Stdio.write_out(frame) catch { std.sys.IoError { .. } => return 1 }
-    let _ = once
     0
 }

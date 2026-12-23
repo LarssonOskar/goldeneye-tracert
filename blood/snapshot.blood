@@ -1,0 +1,188 @@
+namespace goldeneye
+
+/// Rendering snapshot helper used by the golden checks through `--snapshot`.
+pub fn render_snapshot(case: str) -> Option<str> {
+    let mask = load_land_mask()
+    let out = if case == "boot500" {
+        render_boot(132, 44, false, 1500.0, 1000.0, .Gold, "goldeneye.example")
+    } else if case == "boot1700" {
+        render_boot(132, 44, false, 2700.0, 1000.0, .Gold, "goldeneye.example")
+    } else if case == "boot2400" {
+        render_boot(132, 44, false, 3400.0, 1000.0, .Gold, "goldeneye.example")
+    } else if case == "prompt" {
+        let state = demo_mission()
+        render_frame_with_options(
+            state,
+            132,
+            44,
+            false,
+            10000.0,
+            .Gold,
+            mask,
+            FrameRenderOptions {
+                prompt: .Some(FooterPrompt { label: "NEW TARGET", value: "example.com", action: "TRACE" }),
+                ..FrameRenderOptions.empty()
+            },
+        )
+    } else if case == "prompt_long" {
+        let state = demo_mission()
+        render_frame_with_options(
+            state,
+            80,
+            24,
+            false,
+            10000.0,
+            .Green,
+            mask,
+            FrameRenderOptions {
+                prompt: .Some(FooterPrompt {
+                    label: "NEW TARGET",
+                    value: "https://very-long-hostname.example.com/some/path?with=query",
+                    action: "TRACE",
+                }),
+                ..FrameRenderOptions.empty()
+            },
+        )
+    } else if case == "compose" {
+        let state = demo_mission()
+        render_frame_with_options(
+            state,
+            132,
+            44,
+            false,
+            7000.0,
+            .Gold,
+            mask,
+            FrameRenderOptions {
+                prompt: .Some(FooterPrompt { label: "SEND SPIKE", value: "203.0.113.7", action: "SEND" }),
+                spike: .Some(SpikeOverlayState {
+                    stage: .Compose,
+                    started_at: 5000.0,
+                    target: "goldeneye.example",
+                    ping: .None,
+                }),
+                ..FrameRenderOptions.empty()
+            },
+        )
+    } else if case == "compose_early" {
+        let state = demo_mission()
+        render_frame_with_options(
+            state,
+            120,
+            40,
+            false,
+            5400.0,
+            .Gold,
+            mask,
+            FrameRenderOptions {
+                prompt: .Some(FooterPrompt { label: "SEND SPIKE", value: "203.0.113.7", action: "SEND" }),
+                spike: .Some(SpikeOverlayState {
+                    stage: .Compose,
+                    started_at: 5000.0,
+                    target: "goldeneye.example",
+                    ping: .None,
+                }),
+                ..FrameRenderOptions.empty()
+            },
+        )
+    } else if case == "compose_done" {
+        let state = demo_mission()
+        render_frame_with_options(
+            state,
+            132,
+            44,
+            false,
+            9000.0,
+            .Gold,
+            mask,
+            FrameRenderOptions {
+                prompt: .Some(FooterPrompt { label: "SEND SPIKE", value: "203.0.113.7", action: "SEND" }),
+                spike: .Some(SpikeOverlayState {
+                    stage: .Compose,
+                    started_at: 5000.0,
+                    target: "goldeneye.example",
+                    ping: .None,
+                }),
+                ..FrameRenderOptions.empty()
+            },
+        )
+    } else if case == "update" {
+        let state = demo_mission()
+        render_frame_with_options(
+            state,
+            132,
+            44,
+            false,
+            10000.0,
+            .Gold,
+            mask,
+            FrameRenderOptions {
+                update: .Some(UpdateNotice { version: "0.8.0" }),
+                ..FrameRenderOptions.empty()
+            },
+        )
+    } else if case == "sent_wait" {
+        let state = demo_mission()
+        render_frame_with_options(
+            state,
+            132,
+            44,
+            false,
+            6000.0,
+            .Gold,
+            mask,
+            FrameRenderOptions {
+                spike: .Some(SpikeOverlayState {
+                    stage: .Sent,
+                    started_at: 5000.0,
+                    target: "goldeneye.example",
+                    ping: .None,
+                }),
+                ..FrameRenderOptions.empty()
+            },
+        )
+    } else if case == "sent_ack" {
+        let state = demo_mission()
+        render_frame_with_options(
+            state,
+            132,
+            44,
+            false,
+            6200.0,
+            .Gold,
+            mask,
+            FrameRenderOptions {
+                spike: .Some(SpikeOverlayState {
+                    stage: .Sent,
+                    started_at: 5000.0,
+                    target: "goldeneye.example",
+                    ping: .Some(SpikePing { ok: true, rtt_ms: .Some(8.23) }),
+                }),
+                ..FrameRenderOptions.empty()
+            },
+        )
+    } else if case == "sent_noack" {
+        let state = demo_mission()
+        render_frame_with_options(
+            state,
+            132,
+            44,
+            false,
+            6800.0,
+            .Gold,
+            mask,
+            FrameRenderOptions {
+                spike: .Some(SpikeOverlayState {
+                    stage: .Sent,
+                    started_at: 5000.0,
+                    target: "goldeneye.example",
+                    ping: .Some(SpikePing { ok: false, rtt_ms: .None }),
+                }),
+                ..FrameRenderOptions.empty()
+            },
+        )
+    } else {
+        return .None
+    }
+    .Some(out)
+}

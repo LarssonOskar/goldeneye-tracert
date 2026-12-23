@@ -1,0 +1,68 @@
+namespace goldeneye
+
+fn hex_lower_digit(v: u32) -> u8 {
+    if v < 10 { (48 + v).to_u8() } else { (87 + v).to_u8() }
+}
+
+pub fn push_json_string(mut out: str, text: str) {
+    out.push("\"")
+    for ch in text.chars() {
+        let cp: u32 = ch
+        if cp == 34 {
+            out.push("\\\"")
+        } else if cp == 92 {
+            out.push("\\\\")
+        } else if cp == 8 {
+            out.push("\\b")
+        } else if cp == 12 {
+            out.push("\\f")
+        } else if cp == 10 {
+            out.push("\\n")
+        } else if cp == 13 {
+            out.push("\\r")
+        } else if cp == 9 {
+            out.push("\\t")
+        } else if cp < 32 {
+            out.push("\\u00")
+            out.push_scalar(hex_lower_digit(cp >> 4).to_u32())
+            out.push_scalar(hex_lower_digit(cp & 15).to_u32())
+        } else {
+            out.push_char(ch)
+        }
+    }
+    out.push("\"")
+}
+
+pub fn js_number_string(x: f64) -> str {
+    let out = ""
+    if x == 0.0 {
+        out.push("0")
+    } else if x == x.trunc() && x.abs() < 9_007_199_254_740_992.0 {
+        out.push_i64(x.to_i64())
+    } else {
+        out.push_f64_shortest(x)
+    }
+    out
+}
+
+pub fn push_json_number(mut out: str, x: f64) {
+    if !x.is_finite() {
+        out.push("null")
+    } else {
+        out.push(js_number_string(x))
+    }
+}
+
+pub fn push_json_option_string(mut out: str, value: Option<str>) {
+    match value {
+        .Some(text) => push_json_string(mut out, text),
+        .None => out.push("null"),
+    }
+}
+
+pub fn push_json_option_f64(mut out: str, value: Option<f64>) {
+    match value {
+        .Some(number) => push_json_number(mut out, number),
+        .None => out.push("null"),
+    }
+}
