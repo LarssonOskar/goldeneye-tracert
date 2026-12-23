@@ -1,0 +1,216 @@
+namespace goldeneye
+
+pub struct BrailleCanvas {
+    pub cols: u64
+    pub rows: u64
+    pub dot_width: u64
+    pub dot_height: u64
+    pub bits: Vec<u8>
+    pub levels: Vec<u8>
+    pub overlay_bits: Vec<u8>
+    pub overlay_levels: Vec<u8>
+    pub land_cells: Vec<u8>
+}
+
+fn zero_vec(n: u64) -> Vec<u8> {
+    let v = Vec.with_capacity<u8>(n)
+    for _ in 0..n {
+        v.push(0u8)
+    }
+    v
+}
+
+pub fn BrailleCanvas.new(cols: u64, rows: u64) -> BrailleCanvas {
+    let c = if cols < 1 { 1 } else { cols }
+    let r = if rows < 1 { 1 } else { rows }
+    let cells = c * r
+    BrailleCanvas {
+        cols: c,
+        rows: r,
+        dot_width: c * 2,
+        dot_height: r * 4,
+        bits: zero_vec(cells),
+        levels: zero_vec(cells),
+        overlay_bits: zero_vec(cells),
+        overlay_levels: zero_vec(cells),
+        land_cells: zero_vec(cells),
+    }
+}
+
+fn level_role(level: u8) -> u8 {
+    if level == 0 {
+        ROLE_GRID
+    } else if level == 1 {
+        ROLE_LAND
+    } else if level == 2 {
+        ROLE_COAST
+    } else if level == 3 {
+        ROLE_BRANCH
+    } else if level == 4 {
+        ROLE_ROUTE
+    } else {
+        ROLE_HOT
+    }
+}
+
+fn dot_bit(local_x: i64, local_y: i64) -> u8 {
+    if local_x == 0 {
+        if local_y == 0 {
+            1u8
+        } else if local_y == 1 {
+            2u8
+        } else if local_y == 2 {
+            4u8
+        } else {
+            64u8
+        }
+    } else if local_y == 0 {
+        8u8
+    } else if local_y == 1 {
+        16u8
+    } else if local_y == 2 {
+        32u8
+    } else {
+        128u8
+    }
+}
+
+pub fn BrailleCanvas.mark_land(mut c: BrailleCanvas, x: f64, y: f64) {
+    let dot_x = js_round_i64(x)
+    let dot_y = js_round_i64(y)
+    if dot_x < 0 || dot_y < 0 || dot_x >= c.dot_width.to_i64() || dot_y >= c.dot_height.to_i64() {
+        return
+    }
+    let index = (dot_y / 4).to_u64() * c.cols + (dot_x / 2).to_u64()
+    c.land_cells.items.set(index, 1u8)
+}
+
+fn plot_int(mut c: BrailleCanvas, dot_x: i64, dot_y: i64, level: u8) {
+    if dot_x < 0 || dot_y < 0 || dot_x >= c.dot_width.to_i64() || dot_y >= c.dot_height.to_i64() {
+        return
+    }
+    let cell_x = dot_x / 2
+    let cell_y = dot_y / 4
+    let local_x = dot_x % 2
+    let local_y = dot_y % 4
+    let index = cell_y.to_u64() * c.cols + cell_x.to_u64()
+    let bit = dot_bit(local_x, local_y)
+
+    let existing = c.bits[index]
+    c.bits.items.set(index, existing | bit)
+    let current = c.levels[index]
+    if level > current {
+        c.levels.items.set(index, level)
+    }
+    if level >= 2 {
+        let current_overlay = c.overlay_levels[index]
+        if level > current_overlay {
+            c.overlay_bits.items.set(index, bit)
+            c.overlay_levels.items.set(index, level)
+        } else if level == current_overlay {
+            let ob = c.overlay_bits[index]
+            c.overlay_bits.items.set(index, ob | bit)
+        }
+    }
+}
+
+pub fn BrailleCanvas.plot(mut c: BrailleCanvas, x: f64, y: f64, level: u8) {
+    let dot_x = js_round_i64(x)
+    let dot_y = js_round_i64(y)
+    plot_int(mut c, dot_x, dot_y, level)
+}
+
+pub fn BrailleCanvas.line(
+    mut c: BrailleCanvas,
+    x0: f64,
+    y0: f64,
+    x1: f64,
+    y1: f64,
+    level: u8,
+) {
+    let x = js_round_i64(x0)
+    let y = js_round_i64(y0)
+    let end_x = js_round_i64(x1)
+    let end_y = js_round_i64(y1)
+    let dx = (end_x - x).abs()
+    let sx: i64 = if x < end_x { 1 } else { -1 }
+    let dy = -(end_y - y).abs()
+    let sy: i64 = if y < end_y { 1 } else { -1 }
+    let error = dx + dy
+    loop (cx: i64 = x, cy: i64 = y, err: i64 = error) {
+        plot_int(mut c, cx, cy, level)
+        if cx == end_x && cy == end_y {
+            break
+        }
+        let doubled = err * 2
+        let nx = cx
+        let ny = cy
+        let nerr = err
+        if doubled >= dy {
+            nerr += dy
+            nx += sx
+        }
+        if doubled <= dx {
+            nerr += dx
+            ny += sy
+        }
+        continue(nx, ny, nerr)
+    }
+}
+
+pub fn BrailleCanvas.circle(
+    mut c: BrailleCanvas,
+    center_x: f64,
+    center_y: f64,
+    radius: f64,
+    level: u8,
+    dashed: bool,
+) {
+    let raw_steps = js_round_i64(radius * 8.0)
+    let steps = if raw_steps < 16 { 16 } else { raw_steps }
+    for i in 0..steps {
+        if dashed && i % 3 != 0 {
+            continue
+        }
+        let angle = (i.to_f64() / steps.to_f64()) * PI * 2.0
+        let px = center_x + angle.cos() * radius
+        let py = center_y + angle.sin() * radius
+        c.plot(px, py, level)
+    }
+}
+
+pub fn BrailleCanvas.render(c: BrailleCanvas, mut screen: Screen, offset_x: i64, offset_y: i64) {
+    for row in 0..c.rows {
+        for col in 0..c.cols {
+            let index = row * c.cols + col
+            let bits = c.bits[index]
+            if bits != 0u8 {
+                let overlay_bits = c.overlay_bits[index]
+                if overlay_bits != 0u8 {
+                    let level = c.overlay_levels[index]
+                    screen.put_cp(
+                        offset_x + col.to_i64(),
+                        offset_y + row.to_i64(),
+                        10240u32 + overlay_bits.to_u32(),
+                        level_role(level),
+                    )
+                } else {
+                    let level = c.levels[index]
+                    screen.put_cp(
+                        offset_x + col.to_i64(),
+                        offset_y + row.to_i64(),
+                        10240u32 + bits.to_u32(),
+                        level_role(level),
+                    )
+                }
+            }
+            if c.land_cells[index] == 1u8 {
+                screen.set_background(
+                    offset_x + col.to_i64(),
+                    offset_y + row.to_i64(),
+                    ROLE_LAND_BG,
+                )
+            }
+        }
+    }
+}

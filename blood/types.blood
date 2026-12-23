@@ -1,0 +1,370 @@
+namespace goldeneye
+
+@derive(Copy, Eq)
+pub enum MissionPhase { Tracing, Locked, Incomplete, Error }
+
+@derive(Copy, Eq)
+pub enum LogKind { Sys, Trace, Geo, Warn, Ok, Err, Spike }
+
+pub struct AlternateNode {
+    pub ip: str
+    pub rtt_ms: Option<f64> = .None
+    pub city: Option<str> = .None
+    pub country_code: Option<str> = .None
+    pub lat: Option<f64> = .None
+    pub lon: Option<f64> = .None
+}
+
+pub struct NodeInfo {
+    pub ttl: Option<u64> = .None
+    pub ip: Option<str> = .None
+    pub rtt_ms: Option<f64> = .None
+    pub timed_out: bool = false
+    pub local: bool = false
+    pub city: Option<str> = .None
+    pub country: Option<str> = .None
+    pub country_code: Option<str> = .None
+    pub org: Option<str> = .None
+    pub asn: Option<str> = .None
+    pub lat: Option<f64> = .None
+    pub lon: Option<f64> = .None
+    pub reply_count: Option<u64> = .None
+    pub alternates: Vec<AlternateNode> = []
+}
+
+pub struct LogLine {
+    pub at: f64
+    pub kind: LogKind
+    pub text: str
+}
+
+pub struct MissionState {
+    pub target: str
+    pub target_ip: Option<str> = .None
+    pub origin: Option<NodeInfo> = .None
+    pub hops: Vec<NodeInfo> = []
+    pub phase: MissionPhase = .Tracing
+    pub paused: bool = false
+    pub started_at: f64 = 0.0
+    pub finished_at: Option<f64> = .None
+    pub trace_complete: bool = false
+    pub reveal: f64 = 0.0
+    pub active_hop: i64 = -1
+    pub logs: Vec<LogLine> = []
+    pub demo: bool = false
+    pub error: Option<str> = .None
+}
+
+pub fn has_location(node: NodeInfo) -> bool {
+    node.lat.is_some() && node.lon.is_some()
+}
+
+/// Stations are station ids: -1 is the origin, otherwise the hop index.
+pub fn route_stations(state: MissionState) -> Vec<i64> {
+    let ids = Vec.with_capacity<i64>(state.hops.len() + 1)
+    if state.origin is .Some(origin) {
+        if has_location(origin) {
+            ids.push(-1)
+        }
+    }
+    for i in 0..state.hops.len() {
+        if has_location(state.hops[i]) {
+            ids.push(i.to_i64())
+        }
+    }
+    ids
+}
+
+pub fn station_node(state: MissionState, station_id: i64) -> Option<NodeInfo> {
+    if station_id < 0 {
+        state.origin.clone()
+    } else {
+        state.hops.get_cloned(station_id.to_u64())
+    }
+}
+
+pub fn station_at(state: MissionState, stations: [i64], index: u64) -> Option<NodeInfo> {
+    if index >= stations.len() {
+        return .None
+    }
+    station_node(state, stations[index])
+}
+
+pub fn station_point(node: NodeInfo) -> Option<GeoPoint> {
+    if node.lat is .Some(lat) && node.lon is .Some(lon) {
+        .Some(GeoPoint { lat, lon })
+    } else {
+        .None
+    }
+}
+
+fn known_city_code(key: str) -> str {
+    match key {
+        "stockholm" => "STO",
+        "copenhagen" => "CPH",
+        "amsterdam" => "AMS",
+        "london" => "LON",
+        "new york" => "NYC",
+        "dallas" => "DFW",
+        "los angeles" => "LAX",
+        "honolulu" => "HNL",
+        "tokyo" => "TYO",
+        "sydney" => "SYD",
+        "singapore" => "SIN",
+        "frankfurt" => "FRA",
+        "paris" => "PAR",
+        "madrid" => "MAD",
+        "dublin" => "DUB",
+        "oslo" => "OSL",
+        "helsinki" => "HEL",
+        "reykjavik" => "REK",
+        "san francisco" => "SFO",
+        "seattle" => "SEA",
+        "chicago" => "ORD",
+        "miami" => "MIA",
+        "toronto" => "YTO",
+        "são paulo" => "SAO",
+        "sao paulo" => "SAO",
+        "mumbai" => "BOM",
+        "delhi" => "DEL",
+        "beijing" => "BJS",
+        "shanghai" => "SHA",
+        "seoul" => "SEL",
+        "moscow" => "MOW",
+        "warsaw" => "WAW",
+        "berlin" => "BER",
+        "vienna" => "VIE",
+        "zurich" => "ZRH",
+        "milan" => "MIL",
+        "rome" => "ROM",
+        "lisbon" => "LIS",
+        "atlanta" => "ATL",
+        "denver" => "DEN",
+        "phoenix" => "PHX",
+        "auckland" => "AKL",
+        "local gateway" => "LAN",
+        _ => "",
+    }
+}
+
+pub fn city_code(city: Option<str>) -> str {
+    match city {
+        .None => "---",
+        .Some(raw) => {
+            let key = std.text.ascii_lower_str(std.text.trim(raw))
+            let known = known_city_code(key)
+            if known != "" {
+                return known
+            }
+            let letters = ""
+            for ch in raw.chars() {
+                let cp: u32 = ch
+                if (cp >= 65 && cp <= 90) || (cp >= 97 && cp <= 122) {
+                    let b = if cp <= 90 { cp } else { cp - 32 }
+                    letters.push_scalar(b)
+                }
+            }
+            let trimmed = first_chars(letters, 3)
+            if trimmed == "" {
+                "---"
+            } else {
+                pad_end_str(trimmed, 3)
+            }
+        }
+    }
+}
+
+pub fn demo_mission() -> MissionState {
+    let origin = NodeInfo {
+        ip: .Some("203.0.113.1"),
+        city: .Some("Stockholm"),
+        country: .Some("Sweden"),
+        country_code: .Some("SE"),
+        lat: .Some(59.3293),
+        lon: .Some(18.0686),
+        org: .Some("Telenor Norge AS"),
+        asn: .Some("AS2119"),
+    }
+
+    let hops = Vec.with_capacity<NodeInfo>(11)
+    hops.push(NodeInfo {
+        ttl: .Some(1),
+        ip: .Some("192.168.10.1"),
+        rtt_ms: .Some(0.7),
+        local: true,
+        city: .Some("Local gateway"),
+        country: .Some("LAN"),
+        country_code: .Some("--"),
+    })
+    hops.push(NodeInfo {
+        ttl: .Some(2),
+        ip: .Some("62.119.252.49"),
+        rtt_ms: .Some(3.4),
+        city: .Some("Stockholm"),
+        country: .Some("Sweden"),
+        country_code: .Some("SE"),
+        lat: .Some(59.3293),
+        lon: .Some(18.0686),
+        org: .Some("Telenor Sverige AB"),
+        asn: .Some("AS2119"),
+    })
+    hops.push(NodeInfo {
+        ttl: .Some(3),
+        ip: .Some("213.204.128.13"),
+        rtt_ms: .Some(12.1),
+        city: .Some("Copenhagen"),
+        country: .Some("Denmark"),
+        country_code: .Some("DK"),
+        lat: .Some(55.6761),
+        lon: .Some(12.5683),
+        org: .Some("TDC A/S"),
+        asn: .Some("AS3292"),
+    })
+    let alternates = Vec.with_capacity<AlternateNode>(1)
+    alternates.push(AlternateNode {
+        ip: "80.249.209.151",
+        rtt_ms: .Some(24.8),
+        city: .Some("Frankfurt"),
+        country_code: .Some("DE"),
+        lat: .Some(50.1109),
+        lon: .Some(8.6821),
+    })
+    hops.push(NodeInfo {
+        ttl: .Some(4),
+        ip: .Some("80.249.209.150"),
+        rtt_ms: .Some(21.4),
+        city: .Some("Amsterdam"),
+        country: .Some("Netherlands"),
+        country_code: .Some("NL"),
+        lat: .Some(52.3676),
+        lon: .Some(4.9041),
+        org: .Some("AMS-IX"),
+        asn: .Some("AS1200"),
+        reply_count: .Some(2),
+        alternates,
+    })
+    hops.push(NodeInfo {
+        ttl: .Some(5),
+        ip: .Some("195.66.224.141"),
+        rtt_ms: .Some(28.7),
+        city: .Some("London"),
+        country: .Some("United Kingdom"),
+        country_code: .Some("GB"),
+        lat: .Some(51.5074),
+        lon: .Some(-0.1278),
+        org: .Some("LINX Route Servers"),
+        asn: .Some("AS5459"),
+    })
+    hops.push(NodeInfo {
+        ttl: .Some(6),
+        ip: .Some("63.243.194.6"),
+        rtt_ms: .Some(96.4),
+        city: .Some("New York"),
+        country: .Some("United States"),
+        country_code: .Some("US"),
+        lat: .Some(40.7128),
+        lon: .Some(-74.006),
+        org: .Some("Lumen Technologies"),
+        asn: .Some("AS3356"),
+    })
+    hops.push(NodeInfo {
+        ttl: .Some(7),
+        timed_out: true,
+    })
+    hops.push(NodeInfo {
+        ttl: .Some(8),
+        ip: .Some("154.54.1.162"),
+        rtt_ms: .Some(128.9),
+        city: .Some("Dallas"),
+        country: .Some("United States"),
+        country_code: .Some("US"),
+        lat: .Some(32.7767),
+        lon: .Some(-96.797),
+        org: .Some("Cogent Communications"),
+        asn: .Some("AS174"),
+    })
+    hops.push(NodeInfo {
+        ttl: .Some(9),
+        ip: .Some("154.54.2.42"),
+        rtt_ms: .Some(172.4),
+        city: .Some("Los Angeles"),
+        country: .Some("United States"),
+        country_code: .Some("US"),
+        lat: .Some(34.0522),
+        lon: .Some(-118.2437),
+        org: .Some("Cogent Communications"),
+        asn: .Some("AS174"),
+    })
+    hops.push(NodeInfo {
+        ttl: .Some(10),
+        ip: .Some("129.250.2.75"),
+        rtt_ms: .Some(214.8),
+        city: .Some("Honolulu"),
+        country: .Some("United States"),
+        country_code: .Some("US"),
+        lat: .Some(21.3069),
+        lon: .Some(-157.8583),
+        org: .Some("NTT America"),
+        asn: .Some("AS2914"),
+    })
+    hops.push(NodeInfo {
+        ttl: .Some(11),
+        ip: .Some("203.0.113.7"),
+        rtt_ms: .Some(268.2),
+        city: .Some("Tokyo"),
+        country: .Some("Japan"),
+        country_code: .Some("JP"),
+        lat: .Some(35.6762),
+        lon: .Some(139.6503),
+        org: .Some("GoldenEye Relay"),
+        asn: .Some("AS64500"),
+    })
+
+    let logs = Vec.with_capacity<LogLine>(9)
+    logs.push(LogLine { at: 120.0, kind: .Sys, text: "ORBITAL ARRAY ONLINE  //  SAT-06" })
+    logs.push(LogLine { at: 430.0, kind: .Sys, text: "TRACE INITIATED  //  11 HOPS MAX" })
+    logs.push(LogLine { at: 980.0, kind: .Trace, text: "HOP 01  192.168.10.1  LOCAL GATEWAY" })
+    logs.push(LogLine { at: 2140.0, kind: .Geo, text: "NODE 02  STOCKHOLM SE  59.33N 18.07E" })
+    logs.push(LogLine { at: 6240.0, kind: .Geo, text: "NODE 05  LONDON GB  SIGNAL NOMINAL" })
+    logs.push(LogLine { at: 9120.0, kind: .Warn, text: "HOP 07  NO RESPONSE  ROUTE CONTINUES" })
+    logs.push(LogLine { at: 14800.0, kind: .Geo, text: "NODE 09  LOS ANGELES US  PACIFIC UPLINK" })
+    logs.push(LogLine { at: 21600.0, kind: .Geo, text: "NODE 10  HONOLULU US  ANTIMERIDIAN CROSSING" })
+    logs.push(LogLine { at: 26800.0, kind: .Ok, text: "TARGET LOCKED  //  ORBITAL SOLUTION CONVERGED" })
+
+    let state = MissionState {
+        target: "goldeneye.example",
+        target_ip: .Some("203.0.113.7"),
+        origin: .Some(origin),
+        hops,
+        phase: .Locked,
+        paused: false,
+        started_at: 0.0,
+        finished_at: .Some(26840.0),
+        trace_complete: true,
+        reveal: 0.0,
+        active_hop: 10,
+        logs,
+        demo: true,
+        error: .None,
+    }
+    let stations = route_stations(state)
+    let count = stations.len()
+    if count > 1 {
+        state.reveal = (count - 1).to_f64()
+    } else {
+        state.reveal = 0.0
+    }
+    state
+}
+
+pub fn stations_distance_km(state: MissionState, stations: [i64]) -> f64 {
+    let points = Vec.with_capacity<GeoPoint>(stations.len())
+    for i in 0..stations.len() {
+        if station_at(state, stations, i) is .Some(node) {
+            if station_point(node) is .Some(point) {
+                points.push(point)
+            }
+        }
+    }
+    route_distance_km(points)
+}

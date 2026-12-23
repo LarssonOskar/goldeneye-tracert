@@ -1,0 +1,1516 @@
+namespace goldeneye
+
+@derive(Copy)
+pub struct MapRect {
+    pub x: i64
+    pub y: i64
+    pub w: i64
+    pub h: i64
+}
+
+pub struct MapMetrics {
+    pub compact: bool
+    pub map_h: i64
+    pub map_title_y: i64
+    pub map_bottom: i64
+    pub dash_top: i64
+    pub rect: MapRect
+}
+
+@derive(Copy)
+pub struct LinkStats {
+    pub loss: f64
+    pub quality: f64
+    pub jitter: f64
+    pub mean: f64
+}
+
+pub struct NodeLine {
+    pub city: str
+    pub code: str
+    pub org: str
+    pub coords: str
+}
+
+const CP_H: u32 = 9472          // ─
+const CP_V: u32 = 9474          // │
+const CP_TEE_L: u32 = 9500      // ├
+const CP_TEE_R: u32 = 9524      // ┤
+const CP_BLOCK: u32 = 9608      // █
+const CP_LIGHT: u32 = 9617      // ░
+const CP_ARROW: u32 = 8250      // ›
+const CP_RIGHT: u32 = 8594      // →
+const CP_DOT: u32 = 183         // ·
+const CP_BULLSEYE: u32 = 9673   // ◉
+const CP_CORNER_TL: u32 = 9484  // ┌
+const CP_CORNER_TR: u32 = 9488  // ┐
+const CP_CORNER_BL: u32 = 9492  // └
+const CP_CORNER_BR: u32 = 9496  // ┘
+const CP_PLAY: u32 = 9654       // ▶
+const CP_CARET: u32 = 9726      // ◤
+
+fn min_i64(a: i64, b: i64) -> i64 {
+    if a < b { a } else { b }
+}
+
+fn max_i64(a: i64, b: i64) -> i64 {
+    if a > b { a } else { b }
+}
+
+pub fn get_map_metrics(width: i64, height: i64) -> MapMetrics {
+    let w = max_i64(40, width)
+    let h = max_i64(16, height)
+    let compact = w < 100 || h < 32
+    let inner_w = w - 4
+    let ideal_map_h = js_round_i64(inner_w.to_f64() * 0.2) + 2
+    let min_dash: i64 = if compact { 5 } else { 9 }
+    let max_map_h = h - 4 - 3 - min_dash
+    let map_h = max_i64(8, min_i64(ideal_map_h, max_map_h))
+    let map_title_y = 4
+    let map_bottom = map_title_y + map_h - 1
+    let dash_top = map_bottom + 1
+    MapMetrics {
+        compact,
+        map_h,
+        map_title_y,
+        map_bottom,
+        dash_top,
+        rect: MapRect { x: 2, y: map_title_y + 1, w: inner_w, h: map_h - 2 },
+    }
+}
+
+pub fn camera_for_state(state: MissionState, width: i64, height: i64) -> MapCamera {
+    let metrics = get_map_metrics(width, height)
+    let aspect = metrics.rect.w.to_f64() / (metrics.rect.h.to_f64() * 2.0)
+    let stations = route_stations(state)
+    let visible_f = state.reveal.ceil() + 1.0
+    let visible_raw = visible_f.to_u64()
+    let visible_count_raw = min_i64(stations.len().to_i64(), visible_raw.to_i64())
+    let visible_count = max_i64(1, visible_count_raw).to_u64()
+    let points = Vec.with_capacity<GeoPoint>(visible_count + 2)
+    for idx in 0..visible_count {
+        if idx < stations.len() {
+            if station_node(state, stations[idx]) is .Some(node) {
+                if node.lat is .Some(lat) && node.lon is .Some(lon) {
+                    points.push(GeoPoint { lat, lon })
+                }
+                for alt in node.alternates {
+                    if alt.lat is .Some(lat) && alt.lon is .Some(lon) {
+                        points.push(GeoPoint { lat, lon })
+                    }
+                }
+            }
+        }
+    }
+    fit_camera(points, aspect)
+}
+
+fn active_station_index(stations: [i64], reveal: f64) -> u64 {
+    if stations.len() == 0 {
+        return 0
+    }
+    clamp_i64(reveal.floor().to_i64(), 0, stations.len().to_i64() - 1).to_u64()
+}
+
+fn active_point(state: MissionState, stations: [i64], reveal: f64) -> Option<GeoPoint> {
+    if stations.len() == 0 {
+        return .None
+    }
+    let index = active_station_index(stations, reveal)
+    let current = match station_node(state, stations[index]) {
+        .Some(node) => node,
+        .None => return .None,
+    }
+    let fraction = clamp_f64(reveal - index.to_f64(), 0.0, 1.0)
+    let next_opt: Option<NodeInfo> = if index + 1 < stations.len() {
+        station_node(state, stations[index + 1])
+    } else {
+        .None
+    }
+    if fraction <= 0.0 || next_opt.is_none() {
+        if current.lat is .Some(lat) && current.lon is .Some(lon) {
+            return .Some(GeoPoint { lat, lon })
+        }
+        return .None
+    }
+    match next_opt {
+        .Some(next) => {
+            if current.lat is .Some(clat) && current.lon is .Some(clon)
+                && next.lat is .Some(nlat) && next.lon is .Some(nlon)
+            {
+                .Some(interpolate_great_circle(
+                    GeoPoint { lat: clat, lon: clon },
+                    GeoPoint { lat: nlat, lon: nlon },
+                    fraction,
+                ))
+            } else {
+                .None
+            }
+        }
+        .None => .None,
+    }
+}
+
+fn noise(x: u64, y: u64) -> f64 {
+    let a = (x + 13).to_u32().wrapping_mul(374761393u32)
+    let b = (y + 71).to_u32().wrapping_mul(668265263u32)
+    let v1 = a.wrapping_add(b)
+    let v2 = (v1 ^ (v1 >> 13)).wrapping_mul(1274126177u32)
+    let v3 = v2 ^ (v2 >> 16)
+    v3.to_f64() / 4294967295.0
+}
+
+fn grid_step_for_span(lon_span: f64) -> i64 {
+    if lon_span >= 300.0 {
+        30
+    } else if lon_span >= 120.0 {
+        15
+    } else if lon_span >= 50.0 {
+        10
+    } else if lon_span >= 22.0 {
+        5
+    } else if lon_span >= 8.0 {
+        2
+    } else {
+        1
+    }
+}
+
+fn label_step_lon(lon_span: f64) -> i64 {
+    if lon_span >= 300.0 {
+        60
+    } else if lon_span >= 120.0 {
+        30
+    } else if lon_span >= 50.0 {
+        10
+    } else if lon_span >= 22.0 {
+        5
+    } else if lon_span >= 8.0 {
+        2
+    } else {
+        1
+    }
+}
+
+fn label_step_lat(lon_span: f64) -> i64 {
+    if lon_span >= 300.0 {
+        30
+    } else if lon_span >= 120.0 {
+        15
+    } else if lon_span >= 50.0 {
+        10
+    } else if lon_span >= 22.0 {
+        5
+    } else if lon_span >= 8.0 {
+        2
+    } else {
+        1
+    }
+}
+
+fn is_grid_line(
+    lat: f64,
+    lon: f64,
+    step: f64,
+    lat_tolerance: f64,
+    lon_tolerance: f64,
+) -> bool {
+    distance_to_multiple(lat, step) < lat_tolerance
+        || distance_to_multiple(lon, step) < lon_tolerance
+}
+
+fn draw_terrain(
+    mut canvas: BrailleCanvas,
+    bounds: GeoBounds,
+    grid: bool,
+    grid_step: i64,
+    mask: [u8],
+) {
+    let lon_span = bounds.east - bounds.west
+    let lat_span = bounds.north - bounds.south
+    let lon_tolerance = (lon_span / canvas.dot_width.to_f64()) * 1.1
+    let lat_tolerance = (lat_span / canvas.dot_height.to_f64()) * 1.1
+    let denom = max_f64(1.0, canvas.dot_width.to_f64() * canvas.dot_height.to_f64() * 0.3)
+    let land_density = clamp_f64(600.0 / denom, 0.08, 0.3)
+
+    let lons = Vec.with_capacity<f32>(canvas.dot_width)
+    for x in 0..canvas.dot_width {
+        let value = bounds.west
+            + ((x.to_f64() + 0.5) / canvas.dot_width.to_f64()) * lon_span
+        lons.push(value.to_f32())
+    }
+    let lats = Vec.with_capacity<f32>(canvas.dot_height)
+    for y in 0..canvas.dot_height {
+        let value = bounds.north
+            - ((y.to_f64() + 0.5) / canvas.dot_height.to_f64()) * lat_span
+        lats.push(value.to_f32())
+    }
+
+    let dot_count = canvas.dot_width * canvas.dot_height
+    let land_dots = Vec.with_capacity<u8>(dot_count)
+    for _ in 0..dot_count {
+        land_dots.push(0u8)
+    }
+    for y in 0..canvas.dot_height {
+        let lat = lats[y].to_f64()
+        let my_raw = ((90.0 - lat) / 180.0 * LAND_HEIGHT.to_f64()).floor().to_i64()
+        let my = clamp_i64(my_raw, 0, LAND_HEIGHT.to_i64() - 1).to_u64()
+        let row_base = my * LAND_WIDTH
+        for x in 0..canvas.dot_width {
+            let lon = lons[x].to_f64()
+            let mx_raw = ((lon + 180.0) / 360.0 * LAND_WIDTH.to_f64()).floor().to_i64()
+            let mx = clamp_i64(mx_raw, 0, LAND_WIDTH.to_i64() - 1).to_u64()
+            if mask[row_base + mx] == 1u8 {
+                land_dots.items.set(y * canvas.dot_width + x, 1u8)
+            }
+        }
+    }
+
+    for y in 0..canvas.dot_height {
+        let lat = lats[y].to_f64()
+        for x in 0..canvas.dot_width {
+            let lon = lons[x].to_f64()
+            let index = y * canvas.dot_width + x
+            if land_dots[index] == 1u8 {
+                canvas.mark_land(x.to_f64(), y.to_f64())
+                let coastal = false
+                let dy: i64 = -1
+                while dy <= 1 && !coastal {
+                    let dx: i64 = -1
+                    while dx <= 1 {
+                        if dx != 0 || dy != 0 {
+                            let nx = x.to_i64() + dx
+                            let ny = y.to_i64() + dy
+                            if nx >= 0
+                                && ny >= 0
+                                && nx < canvas.dot_width.to_i64()
+                                && ny < canvas.dot_height.to_i64()
+                            {
+                                let nidx = ny.to_u64() * canvas.dot_width + nx.to_u64()
+                                if land_dots[nidx] == 0u8 {
+                                    coastal = true
+                                }
+                            }
+                        }
+                        dx += 1
+                    }
+                    dy += 1
+                }
+                if coastal {
+                    canvas.plot(x.to_f64(), y.to_f64(), 2)
+                } else if noise(x, y) < land_density {
+                    canvas.plot(x.to_f64(), y.to_f64(), 1)
+                }
+            } else if grid
+                && is_grid_line(lat, lon, grid_step.to_f64(), lat_tolerance, lon_tolerance)
+                && (x + y) % 6 == 0
+            {
+                let prime = lat.abs() < lat_tolerance * 1.2 || lon.abs() < lon_tolerance * 1.2
+                canvas.plot(x.to_f64(), y.to_f64(), if prime { 1 } else { 0 })
+            }
+        }
+    }
+}
+
+fn draw_segment(
+    mut canvas: BrailleCanvas,
+    projection: GeoProjection,
+    from: NodeInfo,
+    to: NodeInfo,
+    progress: f64,
+) {
+    if !(from.lat.is_some() && from.lon.is_some() && to.lat.is_some() && to.lon.is_some()) {
+        return
+    }
+    let from_point = GeoPoint {
+        lat: if from.lat is .Some(v) { v } else { 0.0 },
+        lon: if from.lon is .Some(v) { v } else { 0.0 },
+    }
+    let to_point = GeoPoint {
+        lat: if to.lat is .Some(v) { v } else { 0.0 },
+        lon: if to.lon is .Some(v) { v } else { 0.0 },
+    }
+    let steps: u64 = 128
+    let samples = sample_great_circle(from_point, to_point, steps)
+    let raw_limit = js_ceil_f64((steps - 1).to_f64() * clamp_f64(progress, 0.0, 1.0)) + 1.0
+    let limit = clamp_i64(raw_limit.to_i64(), 2, steps.to_i64()).to_u64()
+
+    let previous_sample: Option<GeoPoint> = .None
+    let previous_point: Option<CellPoint> = .None
+    for i in 0..limit {
+        let sample = samples[i]
+        if previous_sample is .Some(prev) {
+            if (sample.lon - prev.lon).abs() > 180.0 {
+                previous_point = .None
+            }
+        }
+        let point = project_point(projection, sample)
+        if previous_point is .Some(pp) {
+            canvas.line(pp.x * 2.0, pp.y * 4.0, point.x * 2.0, point.y * 4.0, 4)
+        }
+        canvas.plot(point.x * 2.0, point.y * 4.0, 4)
+        previous_sample = .Some(sample)
+        previous_point = .Some(point)
+    }
+}
+
+fn js_ceil_f64(x: f64) -> f64 {
+    x.ceil()
+}
+
+fn draw_branch_segment(
+    mut canvas: BrailleCanvas,
+    projection: GeoProjection,
+    from: NodeInfo,
+    to: AlternateNode,
+) {
+    if !(from.lat.is_some() && from.lon.is_some() && to.lat.is_some() && to.lon.is_some()) {
+        return
+    }
+    let from_point = GeoPoint {
+        lat: if from.lat is .Some(v) { v } else { 0.0 },
+        lon: if from.lon is .Some(v) { v } else { 0.0 },
+    }
+    let to_point = GeoPoint {
+        lat: if to.lat is .Some(v) { v } else { 0.0 },
+        lon: if to.lon is .Some(v) { v } else { 0.0 },
+    }
+    let samples = sample_great_circle(from_point, to_point, 96)
+    let previous_sample: Option<GeoPoint> = .None
+    let previous_point: Option<CellPoint> = .None
+    for i in 0..samples.len() {
+        let sample = samples[i]
+        if previous_sample is .Some(prev) {
+            if (sample.lon - prev.lon).abs() > 180.0 {
+                previous_point = .None
+            }
+        }
+        let point = project_point(projection, sample)
+        if previous_point is .Some(pp) {
+            if i % 2 == 0 {
+                canvas.line(pp.x * 2.0, pp.y * 4.0, point.x * 2.0, point.y * 4.0, 3)
+            }
+        }
+        previous_sample = .Some(sample)
+        previous_point = .Some(point)
+    }
+    if previous_point is .Some(pp) {
+        canvas.plot(pp.x * 2.0, pp.y * 4.0, 3)
+    }
+}
+
+fn draw_branches(
+    mut canvas: BrailleCanvas,
+    projection: GeoProjection,
+    state: MissionState,
+    stations: [i64],
+    last_index: u64,
+) {
+    let i: u64 = 0
+    while i <= last_index {
+        if i < stations.len() {
+            match station_node(state, stations[i]) {
+                .Some(node) => {
+                    if node.alternates.len() > 0 {
+                        let previous: Option<NodeInfo> = if i > 0 {
+                            station_node(state, stations[i - 1])
+                        } else {
+                            .None
+                        }
+                        for alt in node.alternates {
+                            if previous is .Some(prev) {
+                                draw_branch_segment(mut canvas, projection, prev, alt)
+                            }
+                            if alt.lat is .Some(lat) && alt.lon is .Some(lon) {
+                                let point = project_point(projection, GeoPoint { lat, lon })
+                                canvas.plot(point.x * 2.0, point.y * 4.0, 3)
+                            }
+                        }
+                    }
+                }
+                .None => {}
+            }
+        }
+        i += 1
+    }
+}
+
+fn draw_route(
+    mut canvas: BrailleCanvas,
+    projection: GeoProjection,
+    state: MissionState,
+    stations: [i64],
+    reveal: f64,
+    now: f64,
+    locked: bool,
+) {
+    if stations.len() < 2 {
+        return
+    }
+    let index = active_station_index(stations, reveal)
+    let fraction = clamp_f64(reveal - index.to_f64(), 0.0, 1.0)
+
+    let i: u64 = 1
+    while i <= index {
+        let from = station_at(state, stations, i - 1)
+        let to = station_at(state, stations, i)
+        if from is .Some(f) && to is .Some(t) {
+            draw_segment(mut canvas, projection, f, t, 1.0)
+        }
+        i += 1
+    }
+
+    if fraction > 0.0 && index + 1 < stations.len() {
+        let from = station_at(state, stations, index)
+        let to = station_at(state, stations, index + 1)
+        if from is .Some(f) && to is .Some(t) {
+            draw_segment(mut canvas, projection, f, t, fraction)
+        }
+    }
+
+    draw_branches(mut canvas, projection, state, stations, index)
+
+    let point_opt = active_point(state, stations, reveal)
+    if point_opt is .Some(point) {
+        let projected = project_point(projection, point)
+        let dot_x = projected.x * 2.0
+        let dot_y = projected.y * 4.0
+        let phase = (now % 1600.0) / 1600.0
+        let pulse_level: u8 = if locked { 4 } else { 2 }
+        let core_level: u8 = if locked { 5 } else { 4 }
+        canvas.circle(dot_x, dot_y, 3.0 + phase * 9.0, pulse_level, true)
+        canvas.circle(dot_x, dot_y, 2.0, core_level, true)
+    }
+}
+
+fn format_degree_label(value: f64, step: f64, positive: str, negative: str) -> str {
+    let rounded: f64 = if step < 1.0 {
+        let fixed = fmt_fixed(value, 1)
+        try { std.num.parse_f64(fixed)? } catch { std.Malformed { .. } => value }
+    } else {
+        js_round(value)
+    }
+    if rounded == 0.0 {
+        return "0°"
+    }
+    let digits: u8 = if step < 1.0 { 1 } else { 0 }
+    let out = ""
+    if digits == 0 {
+        out.push_u64(js_round(rounded.abs()).to_u64())
+    } else {
+        out.push_f64(rounded.abs(), digits)
+    }
+    if rounded > 0.0 {
+        out.push(positive)
+    } else {
+        out.push(negative)
+    }
+    out
+}
+
+fn draw_map_labels(
+    mut screen: Screen,
+    rect: MapRect,
+    projection: GeoProjection,
+    bounds: GeoBounds,
+    state: MissionState,
+    stations: [i64],
+    reveal: f64,
+    active: Option<GeoPoint>,
+    phase: MissionPhase,
+    now: f64,
+) {
+    if rect.w < 70 {
+        return
+    }
+    let lon_span = bounds.east - bounds.west
+    let step_lon = label_step_lon(lon_span)
+    let step_lat = label_step_lat(lon_span)
+
+    let lon = (bounds.west / step_lon.to_f64()).ceil() * step_lon.to_f64()
+    while lon < bounds.east {
+        if !(lon <= -180.0 || lon >= 180.0) {
+            let point = project_point(projection, GeoPoint { lat: 0.0, lon })
+            let label = format_degree_label(lon, step_lon.to_f64(), "E", "W")
+            let x = rect.x + js_round_i64(point.x) - (label.char_count().to_i64() / 2)
+            screen.put(x, rect.y + rect.h - 1, label, ROLE_DIM)
+        }
+        lon += step_lon.to_f64()
+    }
+
+    let lat = (bounds.south / step_lat.to_f64()).ceil() * step_lat.to_f64()
+    while lat < bounds.north {
+        if !(lat <= -90.0 || lat >= 90.0) {
+            let point = project_point(projection, GeoPoint { lat: lat, lon: bounds.west })
+            let label = format_degree_label(lat, step_lat.to_f64(), "N", "S")
+            screen.put(rect.x, rect.y + js_round_i64(point.y), label, ROLE_DIM)
+        }
+        lat += step_lat.to_f64()
+    }
+
+    let occupied = Set.new<(i64, i64)>()
+    let seen_cities = Set.new<str>()
+    let anchors = Vec.with_capacity<(i64, i64, i64)>(stations.len())
+    if active is .Some(active_point_value) {
+        let ap = project_point(projection, active_point_value)
+        let active_x = rect.x + js_round_i64(ap.x)
+        let active_y = rect.y + js_round_i64(ap.y)
+        let yy = active_y - 1
+        while yy <= active_y + 1 {
+            let xx = active_x - 3
+            while xx <= active_x + 3 {
+                let cell: (i64, i64) = (xx, yy)
+                occupied.insert(cell)
+                xx += 1
+            }
+            yy += 1
+        }
+    }
+
+    let active_index = active_station_index(stations, reveal)
+    if stations.len() > 0 {
+        let bound = min_i64(active_index.to_i64(), stations.len().to_i64() - 1)
+        let i: i64 = 0
+        while i <= bound {
+            if station_at(state, stations, i.to_u64()) is .Some(node) {
+                if node.lat is .Some(lat_n) && node.lon is .Some(lon_n) {
+                    let p = project_point(projection, GeoPoint { lat: lat_n, lon: lon_n })
+                    let px = rect.x + js_round_i64(p.x)
+                    let py = rect.y + js_round_i64(p.y)
+                    let cell: (i64, i64) = (px, py)
+                    occupied.insert(cell)
+                }
+            }
+            i += 1
+        }
+    }
+
+    for i in 0..stations.len() {
+        if station_at(state, stations, i) is .Some(node) {
+            if node.lat is .Some(node_lat) && node.lon is .Some(node_lon) {
+                if i > active_index {
+                    continue
+                }
+                let code = city_code(node.city)
+                if std.text.trim(code) == "---" {
+                    continue
+                }
+                let city_key = match node.city {
+                    .Some(c) => std.text.ascii_lower_str(std.text.trim(c)),
+                    .None => "",
+                }
+                if city_key != "" && seen_cities.contains_str(city_key) {
+                    continue
+                }
+                let point = project_point(projection, GeoPoint { lat: node_lat, lon: node_lon })
+                let marker_x = rect.x + js_round_i64(point.x)
+                let marker_y = rect.y + js_round_i64(point.y)
+                let code_len = code.char_count().to_i64()
+                let candidates: [(i64, i64); 8] = [
+                    (marker_x + 2, marker_y),
+                    (marker_x + 2, marker_y - 1),
+                    (marker_x - code_len - 1, marker_y),
+                    (marker_x - code_len - 1, marker_y - 1),
+                    (marker_x + 2, marker_y + 1),
+                    (marker_x - code_len - 1, marker_y + 1),
+                    (marker_x + 4, marker_y),
+                    (marker_x - code_len - 3, marker_y),
+                ]
+                for candidate in candidates {
+                    let cx = candidate.0
+                    let cy = candidate.1
+                    if cx < rect.x
+                        || cy < rect.y
+                        || cx + code_len > rect.x + rect.w
+                        || cy >= rect.y + rect.h
+                    {
+                        continue
+                    }
+                    let free = true
+                    let offset: i64 = 0
+                    while offset < code_len {
+                        let cell: (i64, i64) = (cx + offset, cy)
+                        if occupied.contains(cell) {
+                            free = false
+                            break
+                        }
+                        offset += 1
+                    }
+                    if !free {
+                        continue
+                    }
+                    let too_close = false
+                    for anchor in anchors {
+                        let anchor_x = anchor.0
+                        let anchor_y = anchor.1
+                        let anchor_len = anchor.2
+                        if (cy - anchor_y).abs() <= 1
+                            && cx < anchor_x + anchor_len + 2
+                            && cx + code_len + 2 > anchor_x
+                        {
+                            too_close = true
+                        }
+                    }
+                    if too_close {
+                        continue
+                    }
+                    let role: u8 = if i == stations.len() - 1 {
+                        if phase == .Locked {
+                            ROLE_HOT
+                        } else if phase == .Incomplete {
+                            ROLE_WARN
+                        } else {
+                            ROLE_BRIGHT
+                        }
+                    } else if i == 0 {
+                        ROLE_ACCENT
+                    } else if i == active_index {
+                        ROLE_BRIGHT
+                    } else {
+                        ROLE_DIM
+                    }
+                    screen.put(cx, cy, code, role)
+                    anchors.push((cx, cy, code_len))
+                    if city_key != "" {
+                        seen_cities.insert(city_key.clone())
+                    }
+                    let o: i64 = 0
+                    while o < code_len {
+                        let cell: (i64, i64) = (cx + o, cy)
+                        occupied.insert(cell)
+                        o += 1
+                    }
+                    break
+                }
+            }
+        }
+    }
+
+    if stations.len() > 0 {
+        let last_station = min_i64(active_index.to_i64(), stations.len().to_i64() - 1)
+        let i: i64 = 0
+        while i <= last_station {
+            if station_at(state, stations, i.to_u64()) is .Some(node) {
+                for alt in node.alternates {
+                    if alt.lat is .Some(alt_lat) && alt.lon is .Some(alt_lon) {
+                        let p = project_point(projection, GeoPoint { lat: alt_lat, lon: alt_lon })
+                        let px = rect.x + js_round_i64(p.x)
+                        let py = rect.y + js_round_i64(p.y)
+                        let cell: (i64, i64) = (px, py)
+                        if occupied.contains(cell) {
+                            continue
+                        }
+                        screen.put(px, py, "·", ROLE_BRANCH)
+                    }
+                }
+            }
+            i += 1
+        }
+    }
+
+    if active is .Some(active_value) {
+        let p = project_point(projection, active_value)
+        let cx = rect.x + js_round_i64(p.x)
+        let cy = rect.y + js_round_i64(p.y)
+        let pulse: i64 = if (now / 260.0).sin() > 0.25 { 1 } else { 0 }
+        let radius = 2 + pulse
+        let reticle_role: u8 = if phase == .Incomplete { ROLE_WARN } else { ROLE_HOT }
+        if cx - radius >= rect.x
+            && cx - radius < rect.x + rect.w
+            && cy - 1 >= rect.y
+            && cy - 1 < rect.y + rect.h
+        {
+            screen.put_cp(cx - radius, cy - 1, CP_CORNER_TL, reticle_role)
+        }
+        if cx + radius >= rect.x
+            && cx + radius < rect.x + rect.w
+            && cy - 1 >= rect.y
+            && cy - 1 < rect.y + rect.h
+        {
+            screen.put_cp(cx + radius, cy - 1, CP_CORNER_TR, reticle_role)
+        }
+        if cx - radius >= rect.x
+            && cx - radius < rect.x + rect.w
+            && cy + 1 >= rect.y
+            && cy + 1 < rect.y + rect.h
+        {
+            screen.put_cp(cx - radius, cy + 1, CP_CORNER_BL, reticle_role)
+        }
+        if cx + radius >= rect.x
+            && cx + radius < rect.x + rect.w
+            && cy + 1 >= rect.y
+            && cy + 1 < rect.y + rect.h
+        {
+            screen.put_cp(cx + radius, cy + 1, CP_CORNER_BR, reticle_role)
+        }
+        screen.put(cx, cy, "◉", reticle_role)
+    }
+}
+
+fn format_elapsed(ms: f64) -> str {
+    let total = max_f64(0.0, ms)
+    let minutes = (total / 60000.0).floor().to_u64()
+    let seconds = ((total % 60000.0) / 1000.0).floor().to_u64()
+    let tenths = ((total % 1000.0) / 100.0).floor().to_u64()
+    let out = ""
+    out.push(pad2_u64(minutes))
+    out.push(":")
+    out.push(pad2_u64(seconds))
+    out.push(".")
+    out.push_u64(tenths)
+    out
+}
+
+pub fn format_rtt(rtt: Option<f64>) -> str {
+    match rtt {
+        .None => "LOSS",
+        .Some(ms) => {
+            let out = ""
+            out.push_f64(ms, 1)
+            out.push("ms")
+            out
+        }
+    }
+}
+
+pub fn format_short_rtt(rtt: Option<f64>) -> str {
+    match rtt {
+        .None => "LOSS",
+        .Some(ms) => fmt_fixed(ms, 1),
+    }
+}
+
+fn log_role(kind: LogKind) -> u8 {
+    match kind {
+        .Warn => ROLE_WARN,
+        .Err => ROLE_ERROR,
+        .Ok => ROLE_HOT,
+        .Geo => ROLE_MID,
+        .Trace => ROLE_DIM,
+        .Spike => ROLE_BRANCH,
+        .Sys => ROLE_DIM,
+    }
+}
+
+fn node_line(node_opt: Option<NodeInfo>) -> NodeLine {
+    match node_opt {
+        .None => NodeLine { city: "--", code: "--", org: "--", coords: "--" },
+        .Some(node) => {
+            let city_text = ""
+            match node.city {
+                .Some(city) => {
+                    city_text.push(city)
+                    match node.country_code {
+                        .Some(cc) => {
+                            if cc != "" {
+                                city_text.push(", ")
+                                city_text.push(cc)
+                            }
+                        }
+                        .None => {}
+                    }
+                }
+                .None => city_text.push("--"),
+            }
+            let org_text = "--"
+            if node.org is .Some(value) {
+                org_text = value.clone()
+            } else if node.asn is .Some(value) {
+                org_text = value.clone()
+            } else if node.country is .Some(value) {
+                org_text = value.clone()
+            }
+            let coords_text = "--"
+            if node.lat is .Some(lat) && node.lon is .Some(lon) {
+                coords_text = format_coordinate(GeoPoint { lat, lon })
+            } else if node.local {
+                coords_text = "LOCAL SEGMENT"
+            }
+            NodeLine {
+                city: city_text,
+                code: city_code(node.city),
+                org: org_text,
+                coords: coords_text,
+            }
+        }
+    }
+}
+
+fn draw_header(mut screen: Screen, state: MissionState, now: f64) {
+    let width = screen.width.to_i64()
+    let stations = route_stations(state)
+    let elapsed = match state.finished_at {
+        .Some(finished) => max_f64(0.0, finished - state.started_at),
+        .None => max_f64(0.0, now - state.started_at),
+    }
+    let loss: f64 = if state.hops.len() == 0 {
+        0.0
+    } else {
+        let mut_timeouts: u64 = 0
+        for i in 0..state.hops.len() {
+            if state.hops[i].timed_out {
+                mut_timeouts += 1
+            }
+        }
+        (mut_timeouts.to_f64() / state.hops.len().to_f64()) * 100.0
+    }
+    let distance = stations_distance_km(state, stations)
+
+    screen.put(2, 1, "◤", ROLE_BRIGHT)
+    screen.put(4, 1, "GOLDENEYE", ROLE_HOT)
+    screen.put(13, 1, "◢", ROLE_BRIGHT)
+    if width >= 74 {
+        screen.put(16, 1, "//  SATELLITE UPLINK", ROLE_DIM)
+    }
+    if width >= 100 {
+        screen.put(39, 1, "MISSION 001", ROLE_GRID)
+    }
+
+    let status = "[ ● UPLINK ACTIVE ]"
+    let status_role: u8 = ROLE_BRIGHT
+    if state.phase == .Error {
+        status = "[ × LINK LOST ]"
+        status_role = ROLE_ERROR
+    } else if state.phase == .Incomplete {
+        status = "[ ○ NO TARGET LOCK ]"
+        status_role = ROLE_WARN
+    } else if state.paused {
+        status = "[ ‖ TRACE PAUSED ]"
+        status_role = ROLE_WARN
+    } else if state.phase == .Locked {
+        status = "[ ● TARGET LOCKED ]"
+        status_role = ROLE_HOT
+    }
+    screen.put_right(width - 3, 1, status, status_role)
+
+    let x_start: i64 = 2
+    screen.put(x_start, 2, "TARGET", ROLE_DIM)
+    let mut_x = x_start + 7
+    let target_width = max_i64(12, (width.to_f64() * 0.32).floor().to_i64())
+    let target_text = truncate(state.target, target_width)
+    screen.put(mut_x, 2, target_text, ROLE_BRIGHT)
+    mut_x += target_text.char_count().to_i64()
+    if state.target_ip is .Some(ip) {
+        let ip_text = "[$ip]"
+        if mut_x + ip_text.char_count().to_i64() + 3 < width - 16 {
+            screen.put(mut_x + 2, 2, ip_text, ROLE_DIM)
+        }
+    }
+
+    let stats = Vec.with_capacity<str>(4)
+    let hop_text = "HOPS "
+    hop_text.push(pad2_u64(state.hops.len()))
+    stats.push(hop_text)
+    let time_text = "T+ "
+    time_text.push(format_elapsed(elapsed))
+    stats.push(time_text)
+    let loss_text = "LOSS "
+    loss_text.push(pad2_u64(js_round(loss).to_u64()))
+    loss_text.push("%")
+    stats.push(loss_text)
+    let route_text = "ROUTE "
+    route_text.push(format_km(distance))
+    stats.push(route_text)
+
+    let stat_text = std.text.join(stats, "   ")
+    while stat_text.char_count().to_i64() > width - mut_x - 8 && stats.len() > 1 {
+        let _dropped = stats.pop() catch { std.NotFound { .. } => break }
+        stat_text = std.text.join(stats, "   ")
+    }
+    if stat_text.char_count() > 0 {
+        screen.put_right(width - 3, 2, stat_text, ROLE_MID)
+    }
+}
+
+fn draw_rule(
+    mut screen: Screen,
+    y: i64,
+    left: str,
+    right: str,
+    right_role: u8,
+) {
+    let width = screen.width.to_i64()
+    screen.hline_cp(1, y, width - 2, CP_H, ROLE_FRAME)
+    let left_text = " $left "
+    screen.put(2, y, left_text, ROLE_MID)
+    if right != "" {
+        let available = width - 6 - left.char_count().to_i64()
+        if available > 10 {
+            let trimmed = truncate(right, available - 2)
+            let right_text = " $trimmed "
+            screen.put_right(width - 3, y, right_text, right_role)
+        }
+    }
+}
+
+fn draw_bar(
+    mut screen: Screen,
+    x: i64,
+    y: i64,
+    width: i64,
+    percent: f64,
+    filled: u8,
+    empty: u8,
+) {
+    let clamped = clamp_f64(percent, 0.0, 100.0)
+    let filled_width = js_round_i64((clamped / 100.0) * width.to_f64())
+    screen.hline_cp(x, y, filled_width, CP_BLOCK, filled)
+    screen.hline_cp(x + filled_width, y, max_i64(0, width - filled_width), CP_LIGHT, empty)
+}
+
+fn link_stats(state: MissionState) -> LinkStats {
+    let loss: f64 = if state.hops.len() == 0 {
+        0.0
+    } else {
+        let _count: u64 = 0
+        let mut_count: u64 = 0
+        for i in 0..state.hops.len() {
+            if state.hops[i].timed_out {
+                mut_count += 1
+            }
+        }
+        mut_count.to_f64() / state.hops.len().to_f64()
+    }
+    let rtts = Vec.with_capacity<f64>(state.hops.len())
+    for i in 0..state.hops.len() {
+        match state.hops[i].rtt_ms {
+            .Some(rtt) => rtts.push(rtt),
+            .None => {}
+        }
+    }
+    let mean: f64 = 0.0
+    let variance: f64 = 0.0
+    if rtts.len() == 0 {
+        mean = 0.0
+        variance = 0.0
+    } else {
+        let sum: f64 = 0.0
+        for rtt in rtts {
+            sum += rtt
+        }
+        mean = sum / rtts.len().to_f64()
+        let var_sum: f64 = 0.0
+        for rtt in rtts {
+            let d = rtt - mean
+            var_sum += d * d
+        }
+        variance = var_sum / rtts.len().to_f64()
+    }
+    let jitter = variance.sqrt()
+    let raw_quality = 100.0 - loss * 120.0 - min_f64(22.0, (jitter / max_f64(1.0, mean)) * 18.0)
+    let quality = js_round(clamp_f64(raw_quality, 5.0, 100.0))
+    LinkStats { loss, quality, jitter, mean }
+}
+
+fn draw_logs(
+    mut screen: Screen,
+    logs: Vec<LogLine>,
+    x: i64,
+    y: i64,
+    width: i64,
+    rows: i64,
+) {
+    let len = logs.len()
+    let start: u64 = if rows >= len.to_i64() {
+        0
+    } else {
+        len - rows.to_u64()
+    }
+    let count = len - start
+    for i in 0..count {
+        let log = logs[start + i]
+        let row = y + i.to_i64()
+        let minutes = (log.at / 60000.0).floor().to_u64()
+        let seconds = ((log.at % 60000.0) / 1000.0).floor().to_u64()
+        let time_text = ""
+        time_text.push(pad2_u64(minutes))
+        time_text.push(":")
+        time_text.push(pad2_u64(seconds))
+        time_text.push(" ")
+        screen.put(x, row, time_text, ROLE_GRID)
+        let max_w = max_i64(0, width - 7)
+        screen.put(x + 6, row, truncate(log.text, max_w), log_role(log.kind))
+    }
+}
+
+fn active_node_for(
+    state: MissionState,
+    stations: [i64],
+    active_index: u64,
+) -> Option<NodeInfo> {
+    if stations.len() > 0 {
+        if station_at(state, stations, active_index) is .Some(node) {
+            return .Some(node)
+        }
+    }
+    if state.hops.len() > 0 {
+        return state.hops.get_cloned(state.hops.len() - 1)
+    }
+    state.origin.clone()
+}
+
+fn draw_dashboard(
+    mut screen: Screen,
+    state: MissionState,
+    stations: [i64],
+    dash_top: i64,
+    compact: bool,
+) {
+    let width = screen.width.to_i64()
+    let bottom = screen.height.to_i64() - 4
+    let stats = link_stats(state)
+    let active_index = active_station_index(stations, state.reveal)
+    let active_node_opt = active_node_for(state, stations, active_index)
+    let active = node_line(active_node_opt)
+    let origin = node_line(state.origin)
+    let lock: f64 = if stations.len() > 1 {
+        (state.reveal / (stations.len() - 1).to_f64()) * 100.0
+    } else {
+        100.0
+    }
+    let has_latest = state.logs.len() > 0
+
+    if compact {
+        let phase_text = if state.phase == .Locked {
+            "TARGET LOCKED"
+        } else if state.phase == .Incomplete {
+            "NO LOCK"
+        } else {
+            "LIVE"
+        }
+        let phase_role: u8 = if state.phase == .Locked {
+            ROLE_HOT
+        } else if state.phase == .Incomplete {
+            ROLE_WARN
+        } else {
+            ROLE_DIM
+        }
+        draw_rule(mut screen, dash_top, "TELEMETRY", phase_text, phase_role)
+        let origin_text = if origin.city == "--" { "UNKNOWN" } else { origin.city.clone() }
+        screen.put(2, dash_top + 1, "ORIGIN", ROLE_DIM)
+        screen.put(9, dash_top + 1, truncate(origin_text, 20), ROLE_MID)
+        screen.put(31, dash_top + 1, "→", ROLE_GRID)
+        screen.put(33, dash_top + 1, "ACTIVE", ROLE_DIM)
+        screen.put(
+            41,
+            dash_top + 1,
+            truncate(active.city, max_i64(8, width - 44)),
+            ROLE_BRIGHT,
+        )
+
+        screen.put(2, dash_top + 2, "LINK", ROLE_DIM)
+        draw_bar(mut screen, 7, dash_top + 2, 10, stats.quality, ROLE_BRIGHT, ROLE_GRID)
+        let quality_text = ""
+        quality_text.push(pad_start_u64(js_round(stats.quality).to_u64(), 3))
+        quality_text.push("%")
+        screen.put(19, dash_top + 2, quality_text, ROLE_BRIGHT)
+        let loss_text = "LOSS "
+        loss_text.push(pad2_u64(js_round(stats.loss * 100.0).to_u64()))
+        loss_text.push("%")
+        screen.put(
+            25,
+            dash_top + 2,
+            loss_text,
+            if stats.loss > 0.0 { ROLE_WARN } else { ROLE_DIM },
+        )
+        if width >= 70 {
+            let route_text = "ROUTE "
+            route_text.push(format_km(stations_distance_km(state, stations)))
+            screen.put(38, dash_top + 2, route_text, ROLE_DIM)
+        }
+
+        screen.put(2, dash_top + 3, "›", ROLE_BRIGHT)
+        let ticker = ""
+        let ticker_role: u8 = ROLE_DIM
+        if has_latest {
+            let latest = state.logs[state.logs.len() - 1]
+            ticker.push(latest.text)
+            ticker_role = log_role(latest.kind)
+        } else {
+            ticker.push("AWAITING TELEMETRY")
+            ticker_role = ROLE_DIM
+        }
+        screen.put(4, dash_top + 3, truncate(ticker, width - 6), ticker_role)
+
+        screen.put(2, dash_top + 4, "LOCK", ROLE_DIM)
+        draw_bar(mut screen, 7, dash_top + 4, 12, lock, ROLE_BRIGHT, ROLE_GRID)
+        let lock_text = ""
+        lock_text.push(pad_start_u64(js_round(lock).to_u64(), 3))
+        lock_text.push("%")
+        screen.put(21, dash_top + 4, lock_text, ROLE_BRIGHT)
+        let hops_text = "HOPS "
+        hops_text.push(pad2_u64(state.hops.len()))
+        screen.put(27, dash_top + 4, hops_text, ROLE_DIM)
+        return
+    }
+
+    let left_x: i64 = 2
+    let left_w = max_i64(34, js_round_i64((width - 4).to_f64() * 0.44))
+    let divider_x = left_x + left_w
+    let right_x = divider_x + 2
+    let right_w = max_i64(24, width - 2 - right_x + 1)
+    let progress_y = bottom
+
+    screen.hline_cp(1, dash_top, width - 2, CP_H, ROLE_FRAME)
+    screen.put(left_x, dash_top, " SIGNAL ANALYSIS ", ROLE_MID)
+    screen.put(right_x, dash_top, " ROUTE MANIFEST ", ROLE_MID)
+    let nodes_text = ""
+    nodes_text.push(" ")
+    nodes_text.push(pad2_u64(state.hops.len()))
+    nodes_text.push(" NODES ")
+    screen.put_right(width - 3, dash_top, nodes_text, ROLE_DIM)
+    screen.vline_cp(divider_x, dash_top + 1, max_i64(0, bottom - dash_top), CP_V, ROLE_FRAME)
+
+    let col_a = left_x
+    let col_aw = max_i64(14, js_round_i64(left_w.to_f64() * 0.5) - 1)
+    let col_b = col_a + col_aw + 2
+    let col_bw = max_i64(10, left_x + left_w - col_b)
+    let row = dash_top + 1
+
+    screen.put(col_a, row, "ORIGIN", ROLE_DIM)
+    screen.put(col_b, row, "ACTIVE NODE", ROLE_DIM)
+    if bottom > row + 1 {
+        screen.put(col_a, row + 1, truncate(origin.city, col_aw), ROLE_MID)
+        let rtt_text = "--"
+        if active_node_opt is .Some(active_n) {
+            if active_n.ttl.is_some() {
+                rtt_text = format_rtt(active_n.rtt_ms)
+            }
+        }
+        let city_width = if col_bw > 17 {
+            col_bw - rtt_text.char_count().to_i64() - 2
+        } else {
+            col_bw
+        }
+        screen.put(col_b, row + 1, truncate(active.city, city_width), ROLE_HOT)
+        if col_bw > 17 {
+            screen.put(
+                col_b + col_bw - rtt_text.char_count().to_i64(),
+                row + 1,
+                rtt_text,
+                ROLE_ACCENT,
+            )
+        }
+    }
+    if bottom > row + 2 {
+        screen.put(col_a, row + 2, truncate(origin.org, col_aw), ROLE_DIM)
+        let ip_text = "--"
+        let extra_paths: i64 = 0
+        if active_node_opt is .Some(active_n) {
+            if active_n.ip is .Some(ip) {
+                ip_text = ip.clone()
+            }
+            if active_n.reply_count is .Some(count) {
+                extra_paths = max_i64(0, count.to_i64() - 1)
+            }
+        }
+        let full_ip = ip_text.clone()
+        if extra_paths > 0 {
+            full_ip = "$ip_text  +$extra_paths"
+        }
+        screen.put(col_b, row + 2, truncate(full_ip, col_bw), ROLE_BRIGHT)
+    }
+    if bottom > row + 3 {
+        screen.put(col_a, row + 3, truncate(origin.coords, col_aw), ROLE_DIM)
+        screen.put(col_b, row + 3, truncate(active.coords, col_bw), ROLE_DIM)
+    }
+
+    let log_header = row + 4
+    let log_start = row + 5
+    let log_rows = max_i64(0, progress_y - log_start)
+    if log_rows > 0 {
+        screen.put(col_a, log_header, "EVENT LOG", ROLE_DIM)
+        draw_logs(mut screen, state.logs, col_a, log_start, left_w, log_rows)
+    }
+
+    screen.put(col_a, progress_y, "LINK", ROLE_DIM)
+    draw_bar(mut screen, col_a + 5, progress_y, 10, stats.quality, ROLE_BRIGHT, ROLE_GRID)
+    let quality_text = ""
+    quality_text.push(pad_start_u64(js_round(stats.quality).to_u64(), 3))
+    quality_text.push("%")
+    screen.put(col_a + 17, progress_y, quality_text, ROLE_BRIGHT)
+    let loss_text = "LOSS "
+    loss_text.push(pad2_u64(js_round(stats.loss * 100.0).to_u64()))
+    loss_text.push("%")
+    screen.put(
+        col_a + 23,
+        progress_y,
+        loss_text,
+        if stats.loss > 0.0 { ROLE_WARN } else { ROLE_DIM },
+    )
+
+    let list_top = dash_top + 2
+    let list_rows = max_i64(1, progress_y - list_top)
+    let max_columns = clamp_i64((right_w + 1) / 16, 1, 4)
+    let needed_columns_raw = (state.hops.len().to_i64() + list_rows - 1) / list_rows
+    let needed_columns = max_i64(1, needed_columns_raw)
+    let columns = min_i64(max_columns, needed_columns)
+    let column_width = right_w / columns
+    let capacity = columns * list_rows
+    let start: i64 = 0
+    if state.hops.len().to_i64() > capacity {
+        let offset = state.active_hop - capacity / 2
+        let max_start = state.hops.len().to_i64() - capacity
+        start = max_i64(0, min_i64(max_start, offset))
+    }
+
+    let header_text = if column_width >= 28 {
+        "TTL  NODE             CC   RTT"
+    } else if column_width >= 18 {
+        "TTL NODE CC RTT"
+    } else {
+        "TTL NODE  RTT"
+    }
+
+    for column in 0..columns {
+        let x = right_x + column * column_width
+        screen.put(x, dash_top + 1, truncate(header_text, column_width - 1), ROLE_DIM)
+    }
+
+    for slot in 0..capacity {
+        let hop_index = start + slot
+        if hop_index < 0 || hop_index >= state.hops.len().to_i64() {
+            continue
+        }
+        let hop = state.hops[hop_index.to_u64()]
+        let column = slot / list_rows
+        let line = slot % list_rows
+        if column >= columns {
+            break
+        }
+        let x = right_x + column * column_width
+        let y = list_top + line
+        let selected = hop_index == state.active_hop
+        let code = city_code(hop.city)
+        let cc = if hop.timed_out {
+            "--"
+        } else {
+            match hop.country_code {
+                .Some(value) => value.clone(),
+                .None => "--",
+            }
+        }
+        let ttl_value: u64 = match hop.ttl {
+            .Some(value) => value,
+            .None => 0,
+        }
+        let ttl = pad2_u64(ttl_value)
+        let glyph = if selected { "▶" } else { "·" }
+        let entry = ""
+        if column_width >= 28 {
+            let city_raw = if hop.city is .Some(value) {
+                value.clone()
+            } else if hop.local {
+                "LOCAL GATEWAY"
+            } else {
+                "UNKNOWN"
+            }
+            let city = pad_end_str(truncate(city_raw, 14), 14)
+            let rtt = format_rtt(hop.rtt_ms)
+            entry.push("$ttl $glyph $city $cc ")
+            entry.push(pad_start_str(rtt, 6))
+        } else if column_width >= 18 {
+            let rtt = format_rtt(hop.rtt_ms)
+            entry.push("$ttl $glyph $code $cc ")
+            entry.push(pad_start_str(rtt, 6))
+        } else {
+            let rtt = format_short_rtt(hop.rtt_ms)
+            entry.push("$ttl $code $cc ")
+            entry.push(pad_start_str(rtt, 4))
+        }
+        let role: u8 = if hop.timed_out {
+            ROLE_WARN
+        } else if selected {
+            ROLE_HOT
+        } else if hop.local {
+            ROLE_DIM
+        } else {
+            ROLE_MID
+        }
+        screen.put(x, y, truncate(entry, column_width - 1), role)
+    }
+
+    screen.put(right_x, progress_y, "ROUTE LOCK", ROLE_DIM)
+    draw_bar(mut screen, right_x + 11, progress_y, 14, lock, ROLE_BRIGHT, ROLE_GRID)
+    let lock_text = ""
+    lock_text.push(pad_start_u64(js_round(lock).to_u64(), 3))
+    lock_text.push("%")
+    screen.put(right_x + 27, progress_y, lock_text, ROLE_BRIGHT)
+    if right_w > 38 {
+        let pkt_text = "PKT "
+        pkt_text.push(pad2_u64(state.hops.len()))
+        screen.put(right_x + 34, progress_y, pkt_text, ROLE_DIM)
+    }
+}
+
+fn pad_start_str(text: str, width: u64) -> str {
+    let len = text.char_count()
+    let out = ""
+    if len < width {
+        for _ in 0..width - len {
+            out.push(" ")
+        }
+    }
+    out.push(text)
+    out
+}
+
+fn draw_footer(mut screen: Screen, state: MissionState, now: f64) {
+    let width = screen.width.to_i64()
+    let y = screen.height.to_i64() - 3
+    screen.separator(y, ROLE_FRAME)
+
+    let hints = ""
+    if width >= 112 {
+        if state.phase == .Locked {
+            hints.push("[Q]UIT  [SPACE]PAUSE  [R]ETRACE  [N]EW  [T]HEME  [S]SPIKE")
+        } else {
+            hints.push("[Q]UIT  [SPACE]PAUSE  [R]ETRACE  [N]EW  [T]HEME")
+        }
+    } else if width >= 76 {
+        hints.push("[Q]UIT  [SPACE]PAUSE  [N]EW")
+    } else {
+        hints.push("[Q]UIT")
+    }
+
+    let has_latest = state.logs.len() > 0
+    let ticker = ""
+    let role: u8 = ROLE_DIM
+    if state.error is .Some(err_value) {
+        ticker.push("LINK ERROR // $err_value")
+        role = ROLE_ERROR
+    } else if state.phase == .Incomplete {
+        ticker.push("TRACE ENDED // TARGET NOT REACHED")
+        role = ROLE_WARN
+    } else if state.phase == .Locked {
+        ticker.push("TARGET LOCKED // ORBITAL SOLUTION CONVERGED")
+        role = ROLE_HOT
+    } else if has_latest {
+        let latest = state.logs[state.logs.len() - 1]
+        ticker.push(latest.text)
+        role = log_role(latest.kind)
+    } else {
+        ticker.push("AWAITING TELEMETRY")
+        role = ROLE_DIM
+    }
+    let available = max_i64(4, width - hints.char_count().to_i64() - 9)
+    screen.put(2, y + 1, "›", ROLE_BRIGHT)
+    screen.put(4, y + 1, truncate(ticker, available), role)
+    let keys_start = width - 2 - hints.char_count().to_i64()
+    let cursor_x = min_i64(4 + ticker.char_count().to_i64(), keys_start - 2)
+    if ((now / 450.0).floor().to_i64() % 2) == 0 {
+        screen.put(cursor_x + 1, y + 1, "▌", ROLE_BRIGHT)
+    }
+    screen.put_right(width - 3, y + 1, hints, ROLE_DIM)
+
+    let footer_left = "┤ GOLDENEYE TRACE v$VERSION ├"
+    screen.put(2, screen.height.to_i64() - 1, footer_left, ROLE_FRAME)
+    screen.put_right(width - 3, screen.height.to_i64() - 1, "[ CLASSIFIED ]", ROLE_GRID)
+}
+
+pub fn render_frame(
+    state: MissionState,
+    width: i64,
+    height: i64,
+    color: bool,
+    now: f64,
+    theme: ThemeName,
+    mask: [u8],
+) -> str {
+    let w = max_i64(40, width)
+    let h = max_i64(16, height)
+    let metrics = get_map_metrics(w, h)
+    let compact = metrics.compact
+    let map_title_y = metrics.map_title_y
+    let map_bottom = metrics.map_bottom
+    let dash_top = metrics.dash_top
+    let rect = metrics.rect
+
+    let screen = Screen.new(w.to_u64(), h.to_u64())
+    screen.box(0, 0, w, h, ROLE_FRAME)
+    screen.put(2, 0, "┤ SATELLITE UPLINK TERMINAL ├", ROLE_DIM)
+    screen.put_right(w - 3, 0, "[ CLASSIFIED // 001 ]", ROLE_GRID)
+
+    draw_header(mut screen, state, now)
+    screen.separator(3, ROLE_FRAME)
+
+    let stations = route_stations(state)
+    let active = active_point(state, stations, state.reveal)
+    let active_index = active_station_index(stations, state.reveal)
+    let active_node = active_node_for(state, stations, active_index)
+    let coords = match active_node {
+        .Some(node) => node_line(.Some(node)).coords,
+        .None => "--",
+    }
+    let camera = camera_for_state(state, w, h)
+    let aspect = rect.w.to_f64() / (rect.h.to_f64() * 2.0)
+    let bounds = camera_bounds(camera, aspect)
+    let zoom = 360.0 / (bounds.east - bounds.west)
+    let zoom_text = ""
+    if zoom >= 10.0 {
+        zoom_text.push_u64(js_round(zoom).to_u64())
+        zoom_text.push("x")
+    } else {
+        zoom_text.push_f64(zoom, 1)
+        zoom_text.push("x")
+    }
+
+    let phase_text = if state.phase == .Locked {
+        "TARGET LOCKED"
+    } else if state.phase == .Incomplete {
+        "NO LOCK"
+    } else if state.paused {
+        "HOLD"
+    } else {
+        "LIVE FEED"
+    }
+    let right_role: u8 = if state.phase == .Locked {
+        ROLE_HOT
+    } else if state.phase == .Incomplete {
+        ROLE_WARN
+    } else {
+        ROLE_DIM
+    }
+    let title_left = "ORBITAL TRACK // SAT-06 // ZOOM $zoom_text"
+    let title_right = "$coords  //  $phase_text"
+    draw_rule(mut screen, map_title_y, title_left, title_right, right_role)
+
+    let grid_step = grid_step_for_span(bounds.east - bounds.west)
+    let projection = create_projection(rect.w.to_u64(), rect.h.to_u64(), bounds)
+    let canvas = BrailleCanvas.new(rect.w.to_u64(), rect.h.to_u64())
+    draw_terrain(mut canvas, bounds, true, grid_step, mask)
+    draw_route(
+        mut canvas,
+        projection,
+        state,
+        stations,
+        state.reveal,
+        now,
+        state.phase == .Locked,
+    )
+    canvas.render(mut screen, rect.x, rect.y)
+
+    draw_map_labels(
+        mut screen,
+        rect,
+        projection,
+        bounds,
+        state,
+        stations,
+        state.reveal,
+        active,
+        state.phase,
+        now,
+    )
+
+    screen.put(2, map_bottom, "├", ROLE_FRAME)
+    screen.hline_cp(3, map_bottom, w - 6, CP_H, ROLE_FRAME)
+    screen.put(w - 3, map_bottom, "┤", ROLE_FRAME)
+
+    draw_dashboard(mut screen, state, stations, dash_top, compact)
+    draw_footer(mut screen, state, now)
+
+    let output = ""
+    screen.render(mut output, color, theme)
+    output
+}

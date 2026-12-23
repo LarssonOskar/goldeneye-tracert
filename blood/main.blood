@@ -1,0 +1,254 @@
+namespace goldeneye
+
+fn parse_u64_arg(text: str) -> Option<u64> {
+    let parsed: u64 = try { std.num.parse_u64(text)? } catch {
+        std.Malformed { .. } => return .None,
+        std.Overflow { .. } => return .None,
+    }
+    .Some(parsed)
+}
+
+fn parse_f64_arg(text: str) -> Option<f64> {
+    let parsed: f64 = try { std.num.parse_f64(text)? } catch { std.Malformed { .. } => return .None }
+    if !parsed.is_finite() {
+        return .None
+    }
+    .Some(parsed)
+}
+
+fn parse_theme_name(text: str) -> Option<ThemeName> {
+    if text == "gold" {
+        .Some(.Gold)
+    } else if text == "green" {
+        .Some(.Green)
+    } else if text == "ice" {
+        .Some(.Ice)
+    } else {
+        .None
+    }
+}
+
+fn terminal_size() -> (i64, i64) needs { std.sys.Stdio, std.sys.Tty } {
+    let w: i64 = 120
+    let h: i64 = 40
+    if std.sys.Stdio.is_tty(1) {
+        let fd = std.os.from_raw(1)
+        let ws = try { std.sys.Tty.winsize(fd)? } catch {
+            std.sys.IoError { .. } => {
+                let _raw_fd = std.os.into_raw(move fd)
+                return (w, h)
+            }
+        }
+        let _raw_fd = std.os.into_raw(move fd)
+        if ws.cols > 0 {
+            w = ws.cols.to_i64()
+        }
+        if ws.rows > 0 {
+            h = ws.rows.to_i64()
+        }
+    }
+    (w, h)
+}
+
+fn help_text() -> str {
+    """
+GOLDENEYE TRACERT — Blood proof of concept (demo frame renderer)
+
+Usage:
+  goldeneye --demo --once [options]
+
+Options:
+  -d, --demo            use the deterministic round-the-world demo mission
+      --once            render one frame and exit
+  -t, --theme <name>    gold, green or ice (default gold)
+      --width <cols>    override terminal width (min 40)
+      --height <rows>   override terminal height (min 16)
+      --no-color        disable ANSI colors
+      --now <ms>        fixed clock in milliseconds (golden tests)
+  -h, --help            show this help
+  -v, --version         show version
+"""
+}
+
+pub fn main() -> u8 needs { std.sys.Tty, std.sys.Env, std.sys.Stdio, std.sys.Clock } {
+    let args = std.os.args()
+    let demo = false
+    let once = false
+    let no_color = false
+    let json = false
+    let help = false
+    let version = false
+    let theme: ThemeName = .Gold
+    let width_opt: Option<i64> = .None
+    let height_opt: Option<i64> = .None
+    let now_opt: Option<f64> = .None
+
+    let i: u64 = 0
+    while i < args.len() {
+        let arg = args[i]
+        if arg == "--demo" || arg == "-d" {
+            demo = true
+        } else if arg == "--once" {
+            once = true
+        } else if arg == "--no-color" {
+            no_color = true
+        } else if arg == "--no-geo" || arg == "--no-update-check" || arg == "--beep" {
+            // Accepted for CLI compatibility; this proof of concept runs offline.
+        } else if arg == "--json" {
+            json = true
+        } else if arg == "--help" || arg == "-h" {
+            help = true
+        } else if arg == "--version" || arg == "-v" {
+            version = true
+        } else if arg == "--theme" || arg == "-t" {
+            i += 1
+            if i >= args.len() {
+                std.sys.Stdio.eprintln("goldeneye: option '--theme' argument missing")
+                return 1
+            }
+            match parse_theme_name(args[i]) {
+                .Some(value) => theme = value,
+                .None => {
+                    std.sys.Stdio.eprintln("goldeneye: Unknown theme \"${args[i]}\". Choose gold, green or ice.")
+                    return 1
+                }
+            }
+        } else if std.text.starts_with(arg, "--theme=") {
+            let raw = slice_from(arg, 8)
+            match parse_theme_name(raw) {
+                .Some(value) => theme = value,
+                .None => {
+                    std.sys.Stdio.eprintln("goldeneye: Unknown theme \"$raw\". Choose gold, green or ice.")
+                    return 1
+                }
+            }
+        } else if arg == "--width" || arg == "--height" {
+            let is_width = arg == "--width"
+            i += 1
+            if i >= args.len() {
+                std.sys.Stdio.eprintln("goldeneye: option '$arg' argument missing")
+                return 1
+            }
+            let raw = args[i]
+            let parsed = parse_f64_arg(raw)
+            let value: f64 = parsed ?? -1.0
+            if is_width {
+                if parsed.is_none() || value < 40.0 {
+                    std.sys.Stdio.eprintln("goldeneye: --width must be at least 40.")
+                    return 1
+                }
+                width_opt = .Some(value.floor().to_i64())
+            } else {
+                if parsed.is_none() || value < 16.0 {
+                    std.sys.Stdio.eprintln("goldeneye: --height must be at least 16.")
+                    return 1
+                }
+                height_opt = .Some(value.floor().to_i64())
+            }
+        } else if std.text.starts_with(arg, "--width=") || std.text.starts_with(arg, "--height=") {
+            let is_width = std.text.starts_with(arg, "--width=")
+            let raw = slice_from(arg, if is_width { 8 } else { 9 })
+            let parsed = parse_f64_arg(raw)
+            let value: f64 = parsed ?? -1.0
+            if is_width {
+                if parsed.is_none() || value < 40.0 {
+                    std.sys.Stdio.eprintln("goldeneye: --width must be at least 40.")
+                    return 1
+                }
+                width_opt = .Some(value.floor().to_i64())
+            } else {
+                if parsed.is_none() || value < 16.0 {
+                    std.sys.Stdio.eprintln("goldeneye: --height must be at least 16.")
+                    return 1
+                }
+                height_opt = .Some(value.floor().to_i64())
+            }
+        } else if arg == "--now" {
+            i += 1
+            if i >= args.len() {
+                std.sys.Stdio.eprintln("goldeneye: option '--now' argument missing")
+                return 1
+            }
+            match parse_f64_arg(args[i]) {
+                .Some(value) => now_opt = .Some(value),
+                .None => {
+                    std.sys.Stdio.eprintln("goldeneye: --now must be a finite number")
+                    return 1
+                }
+            }
+        } else if std.text.starts_with(arg, "--now=") {
+            match parse_f64_arg(slice_from(arg, 6)) {
+                .Some(value) => now_opt = .Some(value),
+                .None => {
+                    std.sys.Stdio.eprintln("goldeneye: --now must be a finite number")
+                    return 1
+                }
+            }
+        } else if arg == "--max-hops" || arg == "--protocol" {
+            i += 1
+            if i >= args.len() {
+                std.sys.Stdio.eprintln("goldeneye: option '$arg' argument missing")
+                return 1
+            }
+        } else if std.text.starts_with(arg, "--max-hops=") || std.text.starts_with(arg, "--protocol=") {
+            // Accepted for CLI compatibility; ignored by the demo.
+        } else if arg == "--update" {
+            std.sys.Stdio.eprintln("goldeneye: --update is not implemented in the Blood POC")
+            return 1
+        } else if std.text.starts_with(arg, "-") && arg != "-" {
+            std.sys.Stdio.eprintln("goldeneye: Unknown option '$arg'")
+            return 1
+        } else {
+            // Positional target; the Blood POC only renders the built-in demo mission.
+        }
+        i += 1
+    }
+
+    if help {
+        let text = help_text()
+        text.push("\n")
+        std.sys.Stdio.write_out(text) catch { std.sys.IoError { .. } => return 1 }
+        return 0
+    }
+    if version {
+        std.sys.Stdio.write_out("goldeneye-tracert 0.7.7\n") catch { std.sys.IoError { .. } => return 1 }
+        return 0
+    }
+    if json {
+        std.sys.Stdio.eprintln("goldeneye: --json is not implemented in the Blood POC")
+        return 1
+    }
+    if !demo {
+        std.sys.Stdio.eprintln("goldeneye: missing target. Try --demo or --help.")
+        return 1
+    }
+
+    let (default_width, default_height) = terminal_size()
+    let width = width_opt ?? default_width
+    let height = height_opt ?? default_height
+
+    let now_value: f64 = match now_opt {
+        .Some(value) => value,
+        .None => (std.time.wall_ns() / 1_000_000).to_f64(),
+    }
+
+    let has_no_color = std.sys.Env.var("NO_COLOR").is_some()
+    let force_color = match std.sys.Env.var("FORCE_COLOR") {
+        .Some(value) => value == "1",
+        .None => false,
+    }
+    let color = !no_color && !has_no_color && (std.sys.Stdio.is_tty(1) || force_color)
+
+    let mask = load_land_mask()
+    if mask.len() != LAND_WIDTH * LAND_HEIGHT {
+        std.sys.Stdio.eprintln("goldeneye: failed to decode the land mask")
+        return 1
+    }
+
+    let state = demo_mission()
+    let frame = render_frame(state, width, height, color, now_value, theme, mask)
+    frame.push("\n")
+    std.sys.Stdio.write_out(frame) catch { std.sys.IoError { .. } => return 1 }
+    let _ = once
+    0
+}

@@ -1,0 +1,129 @@
+namespace goldeneye
+
+@derive(Copy)
+pub struct GeoPoint {
+    pub lat: f64
+    pub lon: f64
+}
+
+fn to_radians(degrees: f64) -> f64 {
+    degrees * DEG
+}
+
+fn to_degrees(radians: f64) -> f64 {
+    radians / DEG
+}
+
+pub fn normalize_lon(lon: f64) -> f64 {
+    let wrapped = ((((lon + 180.0) % 360.0) + 360.0) % 360.0) - 180.0
+    if wrapped == -180.0 { 180.0 } else { wrapped }
+}
+
+pub fn haversine_km(a: GeoPoint, b: GeoPoint) -> f64 {
+    let lat1 = to_radians(a.lat)
+    let lat2 = to_radians(b.lat)
+    let d_lat = lat2 - lat1
+    let d_lon = to_radians(b.lon - a.lon)
+
+    let s_lat = (d_lat / 2.0).sin()
+    let s_lon = (d_lon / 2.0).sin()
+    let h = s_lat * s_lat + lat1.cos() * lat2.cos() * s_lon * s_lon
+    let clamped = if 1.0 < h { 1.0 } else { h }
+    2.0 * EARTH_RADIUS_KM * clamped.sqrt().asin()
+}
+
+const EARTH_RADIUS_KM: f64 = 6371.0088
+
+fn to_cartesian(point: GeoPoint) -> (f64, f64, f64) {
+    let lat = to_radians(point.lat)
+    let lon = to_radians(point.lon)
+    ((lat.cos() * lon.cos()), (lat.cos() * lon.sin()), lat.sin())
+}
+
+fn hypot3(x: f64, y: f64, z: f64) -> f64 {
+    let m = x.abs()
+    if y.abs() > m {
+        m = y.abs()
+    }
+    if z.abs() > m {
+        m = z.abs()
+    }
+    if m == 0.0 {
+        return 0.0
+    }
+    let sx = x / m
+    let sy = y / m
+    let sz = z / m
+    m * (sx * sx + sy * sy + sz * sz).sqrt()
+}
+
+fn from_cartesian(x: f64, y: f64, z: f64) -> GeoPoint {
+    let raw = hypot3(x, y, z)
+    let length = if raw == 0.0 { 1.0 } else { raw }
+    let nx = x / length
+    let ny = y / length
+    let nz = z / length
+    let zc = clamp_f64(nz, -1.0, 1.0)
+    GeoPoint { lat: to_degrees(zc.asin()), lon: normalize_lon(to_degrees(ny.atan2(nx))) }
+}
+
+pub fn interpolate_great_circle(a: GeoPoint, b: GeoPoint, t: f64) -> GeoPoint {
+    if t <= 0.0 {
+        return a
+    }
+    if t >= 1.0 {
+        return b
+    }
+    let (fx, fy, fz) = to_cartesian(a)
+    let (tx, ty, tz) = to_cartesian(b)
+    let dot = clamp_f64(fx * tx + fy * ty + fz * tz, -1.0, 1.0)
+    let theta = dot.acos()
+    if theta < 1e-9 {
+        return a
+    }
+    let sin_theta = theta.sin()
+    if sin_theta < 1e-9 {
+        let d_lon = normalize_lon(b.lon - a.lon + 180.0) - 180.0
+        return GeoPoint {
+            lat: a.lat + (b.lat - a.lat) * t,
+            lon: normalize_lon(a.lon + d_lon * t),
+        }
+    }
+    let scale_from = ((1.0 - t) * theta).sin() / sin_theta
+    let scale_to = (t * theta).sin() / sin_theta
+    from_cartesian(
+        fx * scale_from + tx * scale_to,
+        fy * scale_from + ty * scale_to,
+        fz * scale_from + tz * scale_to,
+    )
+}
+
+pub fn sample_great_circle(a: GeoPoint, b: GeoPoint, steps: u64) -> Vec<GeoPoint> {
+    let count = if steps < 2 { 2 } else { steps }
+    let points = Vec.with_capacity<GeoPoint>(count)
+    let denom = (count - 1).to_f64()
+    for i in 0..count {
+        points.push(interpolate_great_circle(a, b, i.to_f64() / denom))
+    }
+    points
+}
+
+pub fn route_distance_km(points: Vec<GeoPoint>) -> f64 {
+    let total = 0.0
+    for i in 1..points.len() {
+        let previous = points[i - 1]
+        let current = points[i]
+        total += haversine_km(previous, current)
+    }
+    total
+}
+
+pub fn format_coordinate(point: GeoPoint) -> str {
+    let out = ""
+    out.push_f64(point.lat.abs(), 2)
+    if point.lat >= 0.0 { out.push("N") } else { out.push("S") }
+    out.push(" ")
+    out.push_f64(point.lon.abs(), 2)
+    if point.lon >= 0.0 { out.push("E") } else { out.push("W") }
+    out
+}

@@ -1,0 +1,192 @@
+namespace goldeneye
+
+@derive(Copy)
+pub struct Cell {
+    pub ch: u32 = 32
+    pub role: u8 = 0
+    pub bg: u8 = 0
+}
+
+pub struct Screen {
+    pub width: u64
+    pub height: u64
+    pub cells: Vec<Cell>
+}
+
+const CP_SPACE: u32 = 32
+const CP_BOX_H: u32 = 9552      // ═
+const CP_BOX_V: u32 = 9553      // ║
+const CP_BOX_TL: u32 = 9556     // ╔
+const CP_BOX_TR: u32 = 9559     // ╗
+const CP_BOX_BL: u32 = 9562     // ╚
+const CP_BOX_BR: u32 = 9565     // ╝
+const CP_SEP_L: u32 = 9568      // ╠
+const CP_SEP_R: u32 = 9571      // ╣
+
+pub fn Screen.new(width: u64, height: u64) -> Screen {
+    let w = if width < 1 { 1 } else { width }
+    let h = if height < 1 { 1 } else { height }
+    let cells = Vec.with_capacity<Cell>(w * h)
+    for _ in 0..w * h {
+        cells.push(Cell { ch: CP_SPACE, role: 0, bg: 0 })
+    }
+    Screen { width: w, height: h, cells }
+}
+
+pub fn Screen.put_cp(mut s: Screen, x: i64, y: i64, cp: u32, role: u8) {
+    if y < 0 || y >= s.height.to_i64() {
+        return
+    }
+    if x < 0 || x >= s.width.to_i64() {
+        return
+    }
+    let idx = y.to_u64() * s.width + x.to_u64()
+    s.cells.items.set(idx, Cell { ch: cp, role: role, bg: 0 })
+}
+
+pub fn Screen.put(mut s: Screen, x: i64, y: i64, text: str, role: u8) {
+    if y < 0 || y >= s.height.to_i64() {
+        return
+    }
+    let cursor = x
+    let limit = s.width.to_i64()
+    for ch in text.chars() {
+        if cursor >= limit {
+            break
+        }
+        if cursor >= 0 {
+            s.put_cp(cursor, y, ch, role)
+        }
+        cursor += 1
+    }
+}
+
+pub fn Screen.put_right(mut s: Screen, x_end: i64, y: i64, text: str, role: u8) {
+    let len = text.char_count().to_i64()
+    s.put(x_end - len + 1, y, text, role)
+}
+
+pub fn Screen.set_background(mut s: Screen, x: i64, y: i64, role: u8) {
+    if x < 0 || y < 0 || x >= s.width.to_i64() || y >= s.height.to_i64() {
+        return
+    }
+    let idx = y.to_u64() * s.width + x.to_u64()
+    let c = s.cells[idx]
+    s.cells.items.set(idx, Cell { ch: c.ch, role: c.role, bg: role })
+}
+
+pub fn Screen.fill(mut s: Screen, x: i64, y: i64, width: i64, height: i64, cp: u32, role: u8) {
+    let row = y
+    while row < y + height {
+        let col = x
+        while col < x + width {
+            s.put_cp(col, row, cp, role)
+            col += 1
+        }
+        row += 1
+    }
+}
+
+pub fn Screen.hline_cp(mut s: Screen, x: i64, y: i64, count: i64, cp: u32, role: u8) {
+    if y < 0 || y >= s.height.to_i64() {
+        return
+    }
+    let n = if count < 0 { 0 } else { count }
+    let i = 0
+    while i < n {
+        s.put_cp(x + i, y, cp, role)
+        i += 1
+    }
+}
+
+pub fn Screen.vline_cp(mut s: Screen, x: i64, y: i64, count: i64, cp: u32, role: u8) {
+    let n = if count < 0 { 0 } else { count }
+    let i = 0
+    while i < n {
+        s.put_cp(x, y + i, cp, role)
+        i += 1
+    }
+}
+
+pub fn Screen.box(mut s: Screen, x: i64, y: i64, width: i64, height: i64, role: u8) {
+    if width < 2 || height < 2 {
+        return
+    }
+    let right = x + width - 1
+    let bottom = y + height - 1
+    s.put_cp(x, y, CP_BOX_TL, role)
+    s.put_cp(right, y, CP_BOX_TR, role)
+    s.put_cp(x, bottom, CP_BOX_BL, role)
+    s.put_cp(right, bottom, CP_BOX_BR, role)
+    s.hline_cp(x + 1, y, width - 2, CP_BOX_H, role)
+    s.hline_cp(x + 1, bottom, width - 2, CP_BOX_H, role)
+    s.vline_cp(x, y + 1, height - 2, CP_BOX_V, role)
+    s.vline_cp(right, y + 1, height - 2, CP_BOX_V, role)
+}
+
+pub fn Screen.separator(mut s: Screen, y: i64, role: u8) {
+    if y < 0 || y >= s.height.to_i64() {
+        return
+    }
+    s.put_cp(0, y, CP_SEP_L, role)
+    s.hline_cp(1, y, s.width.to_i64() - 2, CP_BOX_H, role)
+    s.put_cp(s.width.to_i64() - 1, y, CP_SEP_R, role)
+}
+
+fn push_fg(mut out: str, theme: ThemeName, role: u8) {
+    let rgb = role_rgb(theme, role)
+    out.push("\x1b[38;2;")
+    out.push_u64(rgb[0].to_u64())
+    out.push(";")
+    out.push_u64(rgb[1].to_u64())
+    out.push(";")
+    out.push_u64(rgb[2].to_u64())
+    out.push("m")
+}
+
+fn push_bg(mut out: str, theme: ThemeName, role: u8) {
+    let rgb = role_rgb(theme, role)
+    out.push("\x1b[48;2;")
+    out.push_u64(rgb[0].to_u64())
+    out.push(";")
+    out.push_u64(rgb[1].to_u64())
+    out.push(";")
+    out.push_u64(rgb[2].to_u64())
+    out.push("m")
+}
+
+/// Renders all rows joined by "\n" (no trailing newline), in place into `out`.
+pub fn Screen.render(s: Screen, mut out: str, color: bool, theme: ThemeName) {
+    for y in 0..s.height {
+        let current_role: u8 = 0
+        let current_bg: u8 = 0
+        for x in 0..s.width {
+            let cell = s.cells[y * s.width + x]
+            if color {
+                if cell.bg != current_bg {
+                    if cell.bg == 0 {
+                        out.push("\x1b[49m")
+                    } else {
+                        push_bg(mut out, theme, cell.bg)
+                    }
+                    current_bg = cell.bg
+                }
+                if cell.role != current_role {
+                    if cell.role == 0 {
+                        out.push("\x1b[39m")
+                    } else {
+                        push_fg(mut out, theme, cell.role)
+                    }
+                    current_role = cell.role
+                }
+            }
+            out.push_scalar(cell.ch)
+        }
+        if color && (current_role != 0 || current_bg != 0) {
+            out.push("\x1b[0m")
+        }
+        if y + 1 < s.height {
+            out.push("\n")
+        }
+    }
+}

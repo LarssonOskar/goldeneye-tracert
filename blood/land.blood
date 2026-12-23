@@ -1,0 +1,18 @@
+namespace goldeneye
+
+pub const LAND_WIDTH: u64 = 4320
+pub const LAND_HEIGHT: u64 = 2160
+
+pub fn load_land_mask() -> Vec<u8> {
+    let raw = try { std.enc.base64_decode_vec(LAND_MASK_GZIP_BASE64, .Standard)? } catch {
+        std.Malformed { .. } => return Vec.new<u8>(),
+    }
+    let mask = try { std.compress.gzip.decompress(raw, 10_000_000)? } catch {
+        std.compress.gzip.Error.BadMagic => return Vec.new<u8>(),
+        std.compress.gzip.Error.Corrupt => return Vec.new<u8>(),
+        std.compress.gzip.Error.Truncated => return Vec.new<u8>(),
+        std.compress.gzip.Error.ChecksumMismatch => return Vec.new<u8>(),
+        std.compress.gzip.Error.OutputTooLarge => return Vec.new<u8>(),
+    }
+    mask
+}

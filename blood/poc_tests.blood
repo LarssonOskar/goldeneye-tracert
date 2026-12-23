@@ -1,0 +1,104 @@
+namespace goldeneye
+
+test "demo mission is deterministic" {
+    let state = demo_mission()
+    assert state.hops.len() == 11
+    assert state.target == "goldeneye.example"
+    assert state.phase == .Locked
+    assert state.demo
+    assert route_stations(state).len() == 10
+    assert state.reveal == 9.0
+    assert state.logs.len() == 9
+}
+
+test "great-circle math matches the TypeScript reference" {
+    let stockholm = GeoPoint { lat: 59.3293, lon: 18.0686 }
+    let tokyo = GeoPoint { lat: 35.6762, lon: 139.6503 }
+    let km = haversine_km(stockholm, tokyo)
+    assert (km - 8168.886433295275).abs() < 1e-6
+
+    assert normalize_lon(-540.0) == 180.0
+    assert normalize_lon(-180.0) == 180.0
+    assert normalize_lon(180.0) == 180.0
+    assert normalize_lon(360.0) == 0.0
+    assert normalize_lon(190.0) == -170.0
+    assert normalize_lon(-190.0) == 170.0
+
+    let state = demo_mission()
+    let stations = route_stations(state)
+    let distance = stations_distance_km(state, stations)
+    assert (distance - 21598.049094483984).abs() < 1e-6
+
+    assert format_coordinate(stockholm) == "59.33N 18.07E"
+    assert format_coordinate(GeoPoint { lat: -33.9, lon: -70.6 }) == "33.90S 70.60W"
+}
+
+test "camera and map metrics match" {
+    let world = camera_bounds(WORLD_CAMERA, 0.5)
+    assert world.west == -180.0 && world.east == 180.0
+    assert world.south == -60.0 && world.north == 84.0
+
+    let metrics = get_map_metrics(132, 44)
+    assert !metrics.compact
+    assert metrics.map_h == 28
+    assert metrics.map_title_y == 4
+    assert metrics.map_bottom == 31
+    assert metrics.dash_top == 32
+    assert metrics.rect.x == 2 && metrics.rect.y == 5
+    assert metrics.rect.w == 128 && metrics.rect.h == 26
+
+    let compact = get_map_metrics(80, 24)
+    assert compact.compact
+    assert compact.map_h == 12
+    assert compact.rect.w == 76 && compact.rect.h == 10
+
+    let state = demo_mission()
+    let camera = camera_for_state(state, 132, 44)
+    assert camera.lon == 0.0 && camera.lat == 12.0 && camera.lon_span == 360.0
+}
+
+test "city codes and truncation" {
+    assert city_code(.Some("Stockholm")) == "STO"
+    assert city_code(.Some("Local gateway")) == "LAN"
+    assert city_code(.Some("São Paulo")) == "SAO"
+    assert city_code(.None) == "---"
+
+    assert truncate("abcdefghij", 8) == "abcdefg…"
+    assert truncate("short", 8) == "short"
+    assert truncate("abc", 0) == ""
+    assert first_chars("åäöabc", 3) == "åäö"
+    assert group_thousands(21598) == "21,598"
+    assert group_thousands(999) == "999"
+    assert group_thousands(1000) == "1,000"
+}
+
+test "renders complete frames at standard and compact sizes" {
+    let mask = load_land_mask()
+    assert mask.len() == 9_331_200
+
+    let state = demo_mission()
+    let frame = render_frame(state, 132, 44, false, 10000.0, .Gold, mask)
+    let lines = std.text.lines(frame)
+    assert lines.len() == 44
+    for line in lines {
+        assert line.char_count() == 132
+    }
+    assert frame.contains("GOLDENEYE")
+    assert frame.contains("[ ● TARGET LOCKED ]")
+    assert frame.contains("TARGET LOCKED // ORBITAL SOLUTION CONVERGED")
+    assert frame.contains("ROUTE 21,598 KM")
+    assert !frame.contains("\x1b[")
+
+    let colored = render_frame(state, 132, 44, true, 10000.0, .Gold, mask)
+    assert colored.contains("\x1b[38;2;112;76;16m")
+    assert colored.contains("\x1b[0m")
+
+    let compact = render_frame(state, 80, 24, false, 10000.0, .Green, mask)
+    let compact_lines = std.text.lines(compact)
+    assert compact_lines.len() == 24
+    for line in compact_lines {
+        assert line.char_count() == 80
+    }
+    assert compact.contains("TELEMETRY")
+    assert compact.contains("TARGET LOCKED")
+}

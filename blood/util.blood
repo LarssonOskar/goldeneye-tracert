@@ -1,0 +1,163 @@
+namespace goldeneye
+
+pub const PI: f64 = 3.141592653589793
+pub const DEG: f64 = 0.017453292519943295
+
+/// JavaScript Math.round: nearest integer, ties toward +infinity.
+pub fn js_round(x: f64) -> f64 {
+    let f = x.floor()
+    if x - f >= 0.5 { f + 1.0 } else { f }
+}
+
+pub fn js_round_i64(x: f64) -> i64 {
+    js_round(x).to_i64()
+}
+
+pub fn clamp_f64(value: f64, min: f64, max: f64) -> f64 {
+    if value < min {
+        min
+    } else if value > max {
+        max
+    } else {
+        value
+    }
+}
+
+pub fn clamp_i64(value: i64, min: i64, max: i64) -> i64 {
+    if value < min {
+        min
+    } else if value > max {
+        max
+    } else {
+        value
+    }
+}
+
+pub fn pad2_u64(value: u64) -> str {
+    let out = ""
+    if value < 10 {
+        out.push("0")
+    }
+    out.push_u64(value)
+    out
+}
+
+pub fn pad_start_u64(value: u64, width: u64) -> str {
+    let digits = ""
+    digits.push_u64(value)
+    let len = digits.len()
+    let out = ""
+    if len < width {
+        for _ in 0..width - len {
+            out.push(" ")
+        }
+    }
+    out.push(digits)
+    out
+}
+
+pub fn pad_end_str(text: str, width: u64) -> str {
+    let len = text.char_count()
+    let out = ""
+    out.push(text)
+    if len < width {
+        for _ in 0..width - len {
+            out.push(" ")
+        }
+    }
+    out
+}
+
+/// Number.prototype.toFixed for the small, non-negative precision values used here.
+pub fn fmt_fixed(x: f64, decimals: u8) -> str {
+    let out = ""
+    out.push_f64(x, decimals)
+    out
+}
+
+pub fn first_chars(text: str, count: u64) -> str {
+    let out = ""
+    let i = 0
+    for ch in text.chars() {
+        if i >= count {
+            break
+        }
+        out.push_char(ch)
+        i += 1
+    }
+    out
+}
+
+/// Same as screen.ts truncate: code-point based with an ellipsis.
+pub fn truncate(text: str, width: i64) -> str {
+    if width <= 0 {
+        return ""
+    }
+    let w = width.to_u64()
+    let len = text.char_count()
+    if len <= w {
+        return text.clone()
+    }
+    if w <= 1 {
+        return "…"
+    }
+    let out = first_chars(text, w - 1)
+    out.push("…")
+    out
+}
+
+pub fn group_thousands(n: u64) -> str {
+    let digits = ""
+    digits.push_u64(n)
+    let len = digits.char_count()
+    let first_len = if len % 3 == 0 { 3 } else { len % 3 }
+    let out = ""
+    out.push(first_chars(digits, first_len))
+    let i = first_len
+    while i < len {
+        out.push(",")
+        out.push(first_chars(slice_from(digits, i), 3))
+        i += 3
+    }
+    out
+}
+
+/// Drop the first `count` code points of `text`.
+pub fn slice_from(text: str, count: u64) -> str {
+    let out = ""
+    let i = 0
+    for ch in text.chars() {
+        if i >= count {
+            out.push_char(ch)
+        }
+        i += 1
+    }
+    out
+}
+
+pub fn format_km(km: f64) -> str {
+    let n = js_round(km).to_u64()
+    let out = ""
+    out.push(group_thousands(n))
+    out.push(" KM")
+    out
+}
+
+pub fn opt_str(value: Option<str>, fallback: str) -> str {
+    match value {
+        .Some(s) => s.clone(),
+        .None => fallback.clone(),
+    }
+}
+
+pub fn ascii_upper_letter(c: u8) -> u8 {
+    if c >= 'a' && c <= 'z' { c - 32 } else { c }
+}
+
+pub fn max_f64(a: f64, b: f64) -> f64 {
+    if a > b { a } else { b }
+}
+
+pub fn min_f64(a: f64, b: f64) -> f64 {
+    if a < b { a } else { b }
+}

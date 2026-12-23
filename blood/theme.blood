@@ -1,0 +1,47 @@
+namespace goldeneye
+
+pub const VERSION: str = "0.7.7"
+
+pub const ROLE_NONE: u8 = 0
+pub const ROLE_FRAME: u8 = 1
+pub const ROLE_GRID: u8 = 2
+pub const ROLE_LAND: u8 = 3
+pub const ROLE_LAND_BG: u8 = 4
+pub const ROLE_COAST: u8 = 5
+pub const ROLE_DIM: u8 = 6
+pub const ROLE_MID: u8 = 7
+pub const ROLE_BRIGHT: u8 = 8
+pub const ROLE_ACCENT: u8 = 9
+pub const ROLE_HOT: u8 = 10
+pub const ROLE_WARN: u8 = 11
+pub const ROLE_ERROR: u8 = 12
+pub const ROLE_OK: u8 = 13
+pub const ROLE_ROUTE: u8 = 14
+pub const ROLE_BRANCH: u8 = 15
+
+@derive(Copy, Eq)
+pub enum ThemeName { Gold, Green, Ice }
+
+const GOLD_R: [u8; 16] = [0, 112, 42, 70, 35, 209, 132, 198, 255, 255, 255, 255, 255, 255, 255, 205]
+const GOLD_G: [u8; 16] = [0, 76, 28, 46, 23, 138, 94, 138, 176, 214, 244, 122, 77, 214, 59, 62]
+const GOLD_B: [u8; 16] = [0, 16, 6, 9, 5, 14, 20, 20, 0, 106, 198, 28, 61, 106, 48, 54]
+
+const GREEN_R: [u8; 16] = [0, 38, 14, 24, 12, 74, 43, 70, 102, 190, 235, 255, 255, 126, 255, 205]
+const GREEN_G: [u8; 16] = [0, 92, 38, 68, 34, 190, 125, 195, 255, 255, 255, 194, 90, 255, 59, 62]
+const GREEN_B: [u8; 16] = [0, 56, 24, 41, 20, 114, 75, 120, 166, 216, 243, 71, 90, 178, 48, 54]
+
+const ICE_R: [u8; 16] = [0, 38, 14, 24, 12, 74, 48, 74, 104, 190, 236, 255, 255, 140, 255, 205]
+const ICE_G: [u8; 16] = [0, 84, 38, 64, 32, 180, 118, 190, 228, 246, 253, 196, 96, 240, 59, 62]
+const ICE_B: [u8; 16] = [0, 104, 50, 80, 40, 214, 142, 218, 255, 255, 255, 92, 96, 255, 48, 54]
+
+pub fn role_rgb(theme: ThemeName, role: u8) -> [u8; 3] {
+    let idx = role.to_u64()
+    if idx > 15 {
+        return [0, 0, 0]
+    }
+    match theme {
+        .Gold => [GOLD_R[idx], GOLD_G[idx], GOLD_B[idx]],
+        .Green => [GREEN_R[idx], GREEN_G[idx], GREEN_B[idx]],
+        .Ice => [ICE_R[idx], ICE_G[idx], ICE_B[idx]],
+    }
+}

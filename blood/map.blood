@@ -1,0 +1,46 @@
+namespace goldeneye
+
+@derive(Copy)
+pub struct GeoBounds {
+    pub west: f64
+    pub east: f64
+    pub south: f64
+    pub north: f64
+}
+
+@derive(Copy)
+pub struct CellPoint {
+    pub x: f64
+    pub y: f64
+}
+
+@derive(Copy)
+pub struct GeoProjection {
+    pub cols: u64
+    pub rows: u64
+    pub bounds: GeoBounds
+}
+
+pub fn create_projection(cols: u64, rows: u64, bounds: GeoBounds) -> GeoProjection {
+    GeoProjection { cols, rows, bounds }
+}
+
+pub fn project_point(projection: GeoProjection, point: GeoPoint) -> CellPoint {
+    let b = projection.bounds
+    let lon = if point.lon >= b.west && point.lon <= b.east {
+        point.lon
+    } else {
+        normalize_lon(point.lon)
+    }
+    let x = clamp_f64(
+        ((lon - b.west) / (b.east - b.west)) * (projection.cols - 1).to_f64(),
+        0.0,
+        (projection.cols - 1).to_f64(),
+    )
+    let y = clamp_f64(
+        ((b.north - point.lat) / (b.north - b.south)) * (projection.rows - 1).to_f64(),
+        0.0,
+        (projection.rows - 1).to_f64(),
+    )
+    CellPoint { x, y }
+}

@@ -1,0 +1,5 @@
+Package {
+    name: "goldeneye"
+    version: "0.7.7"
+    entry: "goldeneye.main"
+}
