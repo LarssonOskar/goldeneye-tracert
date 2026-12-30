@@ -30,7 +30,7 @@ pub fn run_mission_once(
     max_hops: u64,
     protocol: TraceProtocol,
     use_geo: bool,
-) -> Result<MissionState, str> needs { std.sys.Host } {
+) -> Result<MissionState, str> needs { std.sys.Host, tls.Tls } {
     let now = now_ms()
     let state = create_mission(target.clone(), now, false)
     add_log(mut state, .Sys, "PROBE MODE // ${protocol_upper(protocol)}", now)

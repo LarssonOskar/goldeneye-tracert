@@ -1,6 +1,6 @@
 # GoldenEye Tracert — native Blood build
 
-This is the official GoldenEye Tracert implementation: a native Blood 0.0.19
+This is the official GoldenEye Tracert implementation: a native Blood 0.0.28
 build shipped in releases and installed by Homebrew on Apple Silicon macOS.
 The TypeScript CLI stays in `../src` as the rendering oracle, parity test
 target and fallback for platforms without a native build.
@@ -45,7 +45,7 @@ The Blood build is feature-complete for the CLI described in the main README:
 | `frame.blood` | `src/render/frame.ts` (including prompt, spike and update overlays) |
 | `boot.blood` | `src/render/boot.ts` |
 | `traceroute.blood`, `runner.blood` | `src/traceroute.ts`, `src/runner.ts`, `src/ping.ts` |
-| `geo_lookup.blood`, `net.blood`, `json.blood` | `src/geo-lookup.ts` + HTTP/TLS via `pkg/http` |
+| `geo_lookup.blood`, `net.blood`, `json.blood` | `src/geo-lookup.ts` + HTTP/TLS via `pkg/http` and `tls.awslc` |
 | `update.blood` | `src/update.ts` + `src/runner` brew steps |
 | `target.blood`, `keys.blood` | `src/target.ts`, `src/keys.ts` |
 | `json_output.blood` | `formatJson`-compatible mission output |
@@ -137,7 +137,7 @@ checks boot skip, frame rendering, pause, demo lock, spike compose/sent/ping,
 Esc dismissal, new-target prompt editing/cancel, a real trace using a fake
 `traceroute` on `PATH`, clean terminal restore and SIGTERM restoration.
 
-Results on this machine (Blood 0.0.19, macOS arm64):
+Results on this machine (Blood 0.0.28, macOS arm64):
 
 ```text
 blood test .   : 20/20 passed
@@ -161,31 +161,31 @@ Live network and worker checks were also exercised manually:
 
 ## Measurements
 
-Apple M2 Pro, macOS arm64, Node 22.18.0, Blood 0.0.19, release build.
+Apple M2 Pro, macOS arm64, Node 26.13.0, Blood 0.0.28, release build.
 Median of 15 runs from `bench.mjs` (wall time includes spawning the process).
 
 | Case | Node wall ms | Node RSS MB | Blood wall ms | Blood RSS MB | Speedup | RSS ratio |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| `--version` | 91.2 | 98.2 | 1.8 | 2.1 | 49.8× | 47.3× |
-| `--demo --once 120x40` | 114.9 | 134.2 | 4.1 | 11.9 | 28.0× | 11.3× |
-| `--demo --once 132x44` | 116.7 | 134.9 | 4.3 | 11.9 | 27.3× | 11.3× |
-| `--demo --once 132x44 color` | 120.2 | 134.7 | 4.2 | 11.9 | 28.6× | 11.3× |
+| `--version` | 720.6 | 84.4 | 12.5 | 2.3 | 57.5× | 36.3× |
+| `--demo --once 120x40` | 752.5 | 118.5 | 23.4 | 12.0 | 32.2× | 9.9× |
+| `--demo --once 132x44` | 813.6 | 118.6 | 24.9 | 12.0 | 32.7× | 9.9× |
+| `--demo --once 132x44 color` | 821.2 | 118.5 | 23.7 | 12.0 | 34.6× | 9.9× |
 
 Sizes:
 
 | Artifact | Size |
 | --- | ---: |
-| Official Blood release binary (full app, embedded mask, HTTP/TLS, links `libSystem`) | 2,326,950 B (2.22 MiB) |
-| Blood `--opt z` binary | 1,865,048 B (1.78 MiB) |
+| Official Blood release binary (full app, embedded mask, HTTP + AWS-LC TLS, links `libSystem`) | 3,822,774 B (3.65 MiB) |
+| Blood `--opt z` binary | 3,326,680 B (3.17 MiB) |
 | Node app npm tarball / unpacked source | 109 KB / 240 KB |
-| Node runtime install required by the reference build (Node 22.18.0) | ~77 MB |
-| Blood developer toolchain (`~/.blood/toolchains/v0.0.19`) | 212 MB |
+| Node runtime install required by the reference build (Node 26.13.0) | ~77 MB |
+| Blood developer toolchain (`~/.blood/toolchains/v0.0.28`) | 248 MB |
 
-The demo-only Blood POC was 520 KiB; adding `pkg/http` + `pkg/tls` (HTTPS
-geolocation, update check) and the denser map stipple brings the full binary to
-2.22 MiB while staying ~35× smaller than the installed Node runtime. The
-9.3 MB land mask makes up most of the ~12 MB RSS; bit-packing it would drop RSS
-to a few MB.
+The demo-only Blood POC was 520 KiB; adding `pkg/http`, the statically linked
+AWS-LC TLS backend (`tls.awslc`) and the denser map stipple brings the full
+binary to 3.65 MiB while staying ~21× smaller than the installed Node runtime.
+The 9.3 MB land mask makes up most of the ~12 MB RSS; bit-packing it would drop
+RSS to a few MB.
 
 ## Known differences / caveats
 
@@ -194,10 +194,11 @@ to a few MB.
   check is dispatched only when no geo/origin job is pending so it cannot
   delay route lookups; multi-host concurrency is still sequential like
   `ClientFetch`. A slow network never blocks rendering or input.
-- **TLS/crypto:** HTTP requests use `pkg/http` + `pkg/tls` from Blood 0.0.19.
-  Blood's cryptography/TLS is explicitly early pre-alpha and unaudited; the
-  Node app's HTTPS lookups use Node's TLS stack. Plain `ip-api.com` batch
-  lookups use HTTP in both.
+- **TLS/crypto:** HTTPS requests use `pkg/http` with the explicit `tls.Tls`
+  capability from Blood 0.0.28, backed by `tls.awslc` (statically linked
+  AWS-LC 5.19.0, TLS 1.3) opted in with `allow_ffi: true`. Blood's TLS bindings
+  are still early pre-alpha and unaudited; the Node reference uses Node's TLS
+  stack. Plain `ip-api.com` batch lookups use HTTP in both.
 - **Spike ping:** the ping child is polled non-blockingly so the overlay
   animates; it is spawned with a 2000 ms budget and resolves to `NO ACK` on
   timeout, matching the Node overlay's behaviour.
@@ -209,7 +210,7 @@ to a few MB.
   requirement (Intel macOS is cross-compile only).
 - **Test hooks:** `--now` and `--snapshot` are extra hidden flags for
   deterministic golden checks; they do not affect normal CLI behaviour.
-- **Help text:** updated to say "Native Blood build (0.0.19)" instead of the
+- **Help text:** updated to say "Native Blood build (0.0.28)" instead of the
   Node runtime requirement.
 - **Homebrew packaging:** the formula installs the prebuilt native macOS arm64
   binary on Apple Silicon and keeps the TypeScript reference build via Node.js

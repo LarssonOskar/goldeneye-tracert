@@ -461,7 +461,7 @@ fn build_ip_array_body(ips: Vec<str>) -> str {
     out
 }
 
-fn geo_request_batch(mut provider: GeoProvider, ips: Vec<str>) -> Option<Vec<GeoResult>> needs { std.sys.Net, std.sys.Clock, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, std.sys.Dns, std.sys.Fs } {
+fn geo_request_batch(mut provider: GeoProvider, ips: Vec<str>) -> Option<Vec<GeoResult>> needs { std.sys.Net, std.sys.Clock, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, std.sys.Dns, std.sys.Fs, tls.Tls } {
     let wait = GEO_REQUEST_SPACING_MS - (now_ms() - provider.last_request_at)
     if wait > 0.0 {
         std.time.sleep(std.time.millis(wait.to_i64()))
@@ -483,7 +483,7 @@ fn geo_request_batch(mut provider: GeoProvider, ips: Vec<str>) -> Option<Vec<Geo
     }
 }
 
-fn geo_request_one(ip: str) -> Option<GeoResult> needs { std.sys.Net, std.sys.Clock, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, std.sys.Dns, std.sys.Fs } {
+fn geo_request_one(ip: str) -> Option<GeoResult> needs { std.sys.Net, std.sys.Clock, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, std.sys.Dns, std.sys.Fs, tls.Tls } {
     let url = "https://ipwho.is/${encode_uri_component(ip)}"
     let headers = Vec.new<HttpHeader>()
     match http_fetch("GET", url, headers, .None, 6500, false, false) {
@@ -501,7 +501,7 @@ fn geo_fallback_lookup(
     mut provider: GeoProvider,
     ips: Vec<str>,
     mut result: Map<str, GeoResult>,
-) needs { std.sys.Net, std.sys.Clock, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, std.sys.Dns, std.sys.Fs } {
+) needs { std.sys.Net, std.sys.Clock, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, std.sys.Dns, std.sys.Fs, tls.Tls } {
     let offset: u64 = 0
     while offset < ips.len() {
         let end = min_u64(offset + 4, ips.len())
@@ -520,7 +520,7 @@ fn min_u64(a: u64, b: u64) -> u64 {
     if a < b { a } else { b }
 }
 
-pub fn geo_lookup(mut provider: GeoProvider, ips: Vec<str>) -> Map<str, GeoResult> needs { std.sys.Net, std.sys.Clock, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, std.sys.Dns, std.sys.Fs } {
+pub fn geo_lookup(mut provider: GeoProvider, ips: Vec<str>) -> Map<str, GeoResult> needs { std.sys.Net, std.sys.Clock, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, std.sys.Dns, std.sys.Fs, tls.Tls } {
     let wanted = Vec.with_capacity<str>(ips.len())
     let seen = Set.new<str>()
     for ip in ips {
@@ -584,7 +584,7 @@ pub fn geo_lookup(mut provider: GeoProvider, ips: Vec<str>) -> Map<str, GeoResul
     result
 }
 
-pub fn geo_locate_self(mut provider: GeoProvider) -> Option<GeoResult> needs { std.sys.Net, std.sys.Clock, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, std.sys.Dns, std.sys.Fs } {
+pub fn geo_locate_self(mut provider: GeoProvider) -> Option<GeoResult> needs { std.sys.Net, std.sys.Clock, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, std.sys.Dns, std.sys.Fs, tls.Tls } {
     let headers = Vec.new<HttpHeader>()
     match http_fetch("GET", "https://ifconfig.co/json", headers, .None, 6500, false, false) {
         .Some(resp) => {

@@ -199,7 +199,7 @@ fn apply_trace_events(
     }
 }
 
-pub fn run_interactive(cfg: CliConfig) -> u8 needs { std.sys.Host, std.os.Libc, std.tasks.Tasks } {
+pub fn run_interactive(cfg: CliConfig) -> u8 needs { std.sys.Host, std.os.Libc, std.tasks.Tasks, tls.Tls } {
     let boot_start = now_ms()
     let (default_w, default_h) = terminal_size()
     let width = cfg.width ?? default_w

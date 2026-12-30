@@ -65,7 +65,7 @@ pub fn net_worker_loop(
     move handle: std.sync.Shared<NetWorker>,
     cache_dir: str,
     update_cache_path: str,
-) needs { std.sys.Net, std.sys.Clock, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, std.sys.Dns, std.sys.Fs } {
+) needs { std.sys.Net, std.sys.Clock, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, std.sys.Dns, std.sys.Fs, tls.Tls } {
     let provider = geo_provider_for_dir(cache_dir)
     loop {
         let job = std.sync.Shared.with<NetWorker, Option<NetJob>>(handle, |box: NetWorker| net_worker_recv(box))

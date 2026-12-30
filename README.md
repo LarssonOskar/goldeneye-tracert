@@ -16,7 +16,7 @@
 ║ ORIGIN Stockholm, SE   →   ACTIVE Tokyo, JP   268.2ms   ROUTE LOCK 100%                ║
 ╠════════════════════════════════════════════════════════════════════════════════════════╣
 ║ › TARGET LOCKED // ORBITAL SOLUTION CONVERGED                                          ║
-╚═┤ GOLDENEYE TRACE v0.8.0 ├═════════════════════════════════════════════════════════════╝
+╚═┤ GOLDENEYE TRACE v0.8.1 ├═════════════════════════════════════════════════════════════╝
 ```
 
 ![GoldenEye Tracert running a locked demo mission](docs/preview.png)
@@ -39,7 +39,7 @@ stays alongside it as the rendering oracle and portable fallback.
 - Interpolates great-circle arcs and splits them at the antimeridian, so a Honolulu → Tokyo hop wraps across the Pacific instead of cutting across the whole map.
 - Reports `TARGET LOCKED` only when the final hop really is the resolved target. Otherwise you get `NO TARGET LOCK`.
 - Boots with an orbital-array startup sequence, then lets you pause, retrace and switch themes without leaving the terminal.
-- Starts instantly as a self-contained native binary (about 2.3 MB) and runs geolocation, origin lookup and update checks on a background worker so network latency never stalls the animation.
+- Starts instantly as a self-contained native binary (about 3.6 MB) and runs geolocation, origin lookup and update checks on a background worker so network latency never stalls the animation.
 
 ![Route being acquired live, with a partial great-circle path and active reticle](docs/preview-live.png)
 
@@ -132,7 +132,7 @@ Use `--no-update-check` to skip the daily GitHub request, for example in scripts
 git clone https://github.com/LarssonOskar/goldeneye-tracert.git
 cd goldeneye-tracert
 
-# native Blood build (macOS 15+ Apple Silicon, Blood 0.0.19)
+# native Blood build (macOS 15+ Apple Silicon, Blood 0.0.28)
 cd blood
 blood build . -o .build/goldeneye --release
 ./.build/goldeneye --demo
@@ -229,7 +229,7 @@ The official app lives in `blood/`. The TypeScript reference in `src/` mirrors
 the same behavior for golden-frame comparisons and portable fallback.
 
 1. **Trace** — `blood/runner.blood` spawns the platform traceroute binary and `blood/traceroute.blood` parses its output line by line. Header parsing gives us the resolved target IP and hop limit.
-2. **Locate** — public hop IPs are batched through ip-api.com with ipwho.is as fallback, cached in `~/.cache/goldeneye-tracert/geo.json`, and RFC1918/loopback/CGNAT addresses are skipped. Origin lookup runs through ifconfig.co. The network work runs on a background `std.tasks` worker (`blood/net_worker.blood`) so the UI never blocks.
+2. **Locate** — public hop IPs are batched through ip-api.com with ipwho.is as fallback, cached in `~/.cache/goldeneye-tracert/geo.json`, and RFC1918/loopback/CGNAT addresses are skipped. Origin lookup runs through ifconfig.co. HTTPS uses the statically linked AWS-LC TLS 1.3 backend (`tls.awslc`), and the network work runs on a background `std.tasks` worker (`blood/net_worker.blood`) so the UI never blocks.
 3. **Project** — `blood/geo.blood` computes haversine distances and spherical interpolation. `blood/map.blood` maps lat/lon to terminal cells and splits paths where they cross the antimeridian.
 4. **Draw** — `blood/braille.blood` gives each character cell a 2×4 braille dot matrix. `blood/frame.blood` composes the map, reticle, labels and telemetry panels; `blood/boot.blood` handles the startup sequence. The whole frame is written to the alternate screen at ~15 fps.
 5. **Reveal** — hops are plotted one at a time along their great-circle arcs. When the route reaches the resolved target, the reticle locks; otherwise the trace ends with `NO TARGET LOCK`.
@@ -258,7 +258,7 @@ Not reaching the target is often the target or its edge network filtering probes
 
 ## Development
 
-The official implementation lives in `blood/` and is built with Blood 0.0.19:
+The official implementation lives in `blood/` and is built with Blood 0.0.28:
 
 ```sh
 cd blood
