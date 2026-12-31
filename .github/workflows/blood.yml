@@ -15,39 +15,26 @@ jobs:
         include:
           - os: ubuntu-latest
             asset: linux-x64
-            binary: goldeneye-tracert
           - os: ubuntu-24.04-arm
             asset: linux-arm64
-            binary: goldeneye-tracert
           - os: windows-latest
             asset: windows-x64
-            binary: goldeneye-tracert.exe
           - os: macos-15
             asset: macos-arm64
-            binary: goldeneye-tracert
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
 
-      - name: Install Blood 0.0.28
-        if: runner.os != 'Windows'
+      - name: Install Blood 0.0.28 (macOS)
+        if: matrix.asset == 'macos-arm64'
         shell: bash
         run: |
           curl -fsSL https://raw.githubusercontent.com/anomalyco/blood/HEAD/tools/install/install.sh -o "$RUNNER_TEMP/install-blood.sh"
           sh "$RUNNER_TEMP/install-blood.sh" --version 0.0.28
           echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
 
-      - name: Install Blood 0.0.28
-        if: runner.os == 'Windows'
-        shell: pwsh
-        run: |
-          Invoke-WebRequest -Uri https://raw.githubusercontent.com/anomalyco/blood/HEAD/tools/install/install.ps1 -OutFile install-blood.ps1
-          pwsh -File install-blood.ps1 -Version 0.0.28
-          Add-Content -Path $env:GITHUB_PATH -Value (Join-Path $env:LOCALAPPDATA "Programs\Blood\bin")
-          Add-Content -Path $env:GITHUB_PATH -Value "C:\Program Files\LLVM\bin"
-
-      - name: Build and smoke test (Unix)
-        if: runner.os != 'Windows'
+      - name: Build (macOS)
+        if: matrix.asset == 'macos-arm64'
         shell: bash
         run: |
           blood --version
@@ -57,12 +44,55 @@ jobs:
           blood build . -o "$RUNNER_TEMP/goldeneye-tracert" --release
           "$RUNNER_TEMP/goldeneye-tracert" --version
           "$RUNNER_TEMP/goldeneye-tracert" --demo --once --no-color --width 80 --height 24 | head -n 2
-          if [ "$RUNNER_OS" = "macOS" ]; then
-            blood build . -o "$RUNNER_TEMP/goldeneye-tracert-x64" --release --target x86_64-apple-darwin
-            file "$RUNNER_TEMP/goldeneye-tracert-x64"
-          fi
+          blood build . -o "$RUNNER_TEMP/goldeneye-tracert-x64" --release --target x86_64-apple-darwin
+          file "$RUNNER_TEMP/goldeneye-tracert-x64"
 
-      - name: Build and smoke test (Windows)
+      - name: Build (Linux, Ubuntu 20.04 glibc)
+        if: startsWith(matrix.asset, 'linux-')
+        shell: bash
+        run: |
+          mkdir -p "$RUNNER_TEMP/out"
+          chmod 0777 "$RUNNER_TEMP/out"
+          docker run --rm \
+            -v "$PWD:/src:ro" \
+            -v "$RUNNER_TEMP/out:/out" \
+            ubuntu:20.04 \
+            bash -euxc '
+              export DEBIAN_FRONTEND=noninteractive
+              apt-get update
+              apt-get install -y --no-install-recommends bash ca-certificates curl gpg git python3 tar gzip build-essential
+              curl -fsSL https://apt.llvm.org/llvm-snapshot.gpg.key | gpg --dearmor -o /usr/share/keyrings/llvm.gpg
+              echo "deb [signed-by=/usr/share/keyrings/llvm.gpg] http://apt.llvm.org/focal/ llvm-toolchain-focal-16 main" > /etc/apt/sources.list.d/llvm.list
+              apt-get update
+              apt-get install -y --no-install-recommends clang-16 lld-16
+              ln -sf /usr/lib/llvm-16/bin/clang /usr/local/bin/clang
+              ln -sf /usr/lib/llvm-16/bin/clang++ /usr/local/bin/clang++
+              curl -fsSL https://raw.githubusercontent.com/anomalyco/blood/HEAD/tools/install/install.sh -o /tmp/install-blood.sh
+              sh /tmp/install-blood.sh --version 0.0.28
+              export PATH="/root/.blood/bin:$PATH"
+              export BLOOD_CC=/usr/lib/llvm-16/bin/clang
+              cp -a /src/blood /work
+              cd /work
+              blood check .
+              blood test .
+              blood build . -o /out/goldeneye-tracert --release
+              /out/goldeneye-tracert --version
+              /out/goldeneye-tracert --demo --once --no-color --width 80 --height 24 | head -n 2
+              BLOOD_BIN=/out/goldeneye-tracert python3 pty-smoke.py
+            '
+          cp "$RUNNER_TEMP/out/goldeneye-tracert" "$RUNNER_TEMP/goldeneye-tracert"
+          file "$RUNNER_TEMP/goldeneye-tracert"
+
+      - name: Install Blood 0.0.28 (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          Invoke-WebRequest -Uri https://raw.githubusercontent.com/anomalyco/blood/HEAD/tools/install/install.ps1 -OutFile install-blood.ps1
+          pwsh -File install-blood.ps1 -Version 0.0.28
+          Add-Content -Path $env:GITHUB_PATH -Value (Join-Path $env:LOCALAPPDATA "Programs\Blood\bin")
+          Add-Content -Path $env:GITHUB_PATH -Value "C:\Program Files\LLVM\bin"
+
+      - name: Build (Windows)
         if: runner.os == 'Windows'
         shell: pwsh
         run: |
@@ -74,7 +104,7 @@ jobs:
           .\build\goldeneye-tracert.exe --version
           .\build\goldeneye-tracert.exe --demo --once --no-color --width 80 --height 24 | Select-Object -First 2
 
-      - name: Upload artifact (Unix)
+      - name: Upload artifact
         if: runner.os != 'Windows'
         uses: actions/upload-artifact@v4
         with:
@@ -88,7 +118,7 @@ jobs:
           name: goldeneye-tracert-macos-x64
           path: ${{ runner.temp }}/goldeneye-tracert-x64
 
-      - name: Upload artifact (Windows)
+      - name: Upload Windows artifact
         if: runner.os == 'Windows'
         uses: actions/upload-artifact@v4
         with:
