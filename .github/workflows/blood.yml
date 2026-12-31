@@ -124,3 +124,31 @@ jobs:
         with:
           name: goldeneye-tracert-${{ matrix.asset }}
           path: blood/build/goldeneye-tracert.exe
+
+  install-smoke:
+    if: github.event_name == 'workflow_dispatch'
+    name: install-smoke (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+          - os: macos-15
+          - os: windows-latest
+    runs-on: ${{ matrix.os }}
+    steps:
+      - name: Install latest release (Unix)
+        if: runner.os != 'Windows'
+        shell: bash
+        run: |
+          curl -fsSL https://github.com/LarssonOskar/goldeneye-tracert/releases/latest/download/install.sh | sh
+          "$HOME/.local/bin/goldeneye-tracert" --version
+          "$HOME/.local/bin/goldeneye-tracert" --demo --once --no-color --width 80 --height 24 | head -n 2
+      - name: Install latest release (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          irm https://github.com/LarssonOskar/goldeneye-tracert/releases/latest/download/install.ps1 | iex
+          $exe = Join-Path $env:LOCALAPPDATA 'Programs\goldeneye-tracert\goldeneye-tracert.exe'
+          & $exe --version
+          & $exe --demo --once --no-color --width 80 --height 24 | Select-Object -First 2
