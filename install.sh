@@ -18,7 +18,7 @@ Usage:
   install.sh [--version VERSION] [--dir DIR] [--help]
 
 Options:
-  --version VERSION   Release tag to install (default: latest), e.g. v0.8.1
+  --version VERSION   Release tag to install (default: latest), e.g. v0.8.2
   --dir DIR           Directory for the goldeneye-tracert executable
                       (default: $HOME/.local/bin)
   -h, --help          Show this help
@@ -29,10 +29,10 @@ Environment:
   GOLDENEYE_DATA_DIR      Directory for the TypeScript fallback build
                           (default: $HOME/.local/share/goldeneye-tracert)
 
-On macOS Apple Silicon this installs the self-contained native Blood binary.
-On other platforms it falls back to the TypeScript reference build when
-Node.js 22.18 or newer is available. Every download is verified against the
-release's SHA256SUMS.txt.
+On macOS (Apple Silicon and Intel) and Linux (x86-64 and arm64) this installs
+the self-contained native Blood binary. On other architectures it falls back
+to the TypeScript reference build when Node.js 22.18 or newer is available.
+Every download is verified against the release's SHA256SUMS.txt.
 EOF
 }
 
@@ -110,21 +110,29 @@ esac
 
 os=$(uname -s 2>/dev/null || true)
 arch=$(uname -m 2>/dev/null || true)
-kind=node
+platform=""
 case "$os" in
   Darwin)
-    if [ "$arch" = "arm64" ]; then
-      kind=native
-    fi
+    case "$arch" in
+      arm64) platform=macos-arm64 ;;
+      x86_64) platform=macos-x64 ;;
+    esac
     ;;
-  Linux) ;;
+  Linux)
+    case "$arch" in
+      x86_64|amd64) platform=linux-x64 ;;
+      aarch64|arm64) platform=linux-arm64 ;;
+    esac
+    ;;
   *) err "unsupported operating system: ${os:-unknown} (macOS and Linux only)" ;;
 esac
 
+kind=node
 node_bin=""
 node_ver=""
-if [ "$kind" = "native" ]; then
-  asset="goldeneye-tracert-$ver-macos-arm64.tar.gz"
+if [ -n "$platform" ]; then
+  kind=native
+  asset="goldeneye-tracert-$ver-$platform.tar.gz"
 else
   command -v node >/dev/null 2>&1 || err "no native build for ${os} ${arch}; install Node.js 22.18 or newer to use the TypeScript reference build"
   node_bin=$(command -v node)
@@ -166,7 +174,7 @@ download() {
 }
 
 if [ "$kind" = "native" ]; then
-  printf 'Installing goldeneye-tracert %s (native macOS arm64 build)...\n' "$tag"
+  printf 'Installing goldeneye-tracert %s (native %s build)...\n' "$tag" "$platform"
 else
   printf 'Installing goldeneye-tracert %s (TypeScript reference build, Node.js %s)...\n' "$tag" "$node_ver"
 fi
@@ -249,5 +257,8 @@ case ":${PATH:-}:" in
     ;;
 esac
 
-"$target" --version || true
+if ! installed_version=$("$target" --version 2>/dev/null); then
+  err "installed $target but it failed to run on this system (native builds need macOS 15+ or Linux glibc 2.35+)"
+fi
+printf '%s\n' "$installed_version"
 printf 'Run: goldeneye-tracert --demo\n'

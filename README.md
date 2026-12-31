@@ -16,7 +16,7 @@
 ║ ORIGIN Stockholm, SE   →   ACTIVE Tokyo, JP   268.2ms   ROUTE LOCK 100%                ║
 ╠════════════════════════════════════════════════════════════════════════════════════════╣
 ║ › TARGET LOCKED // ORBITAL SOLUTION CONVERGED                                          ║
-╚═┤ GOLDENEYE TRACE v0.8.1 ├═════════════════════════════════════════════════════════════╝
+╚═┤ GOLDENEYE TRACE v0.8.2 ├═════════════════════════════════════════════════════════════╝
 ```
 
 ![GoldenEye Tracert running a locked demo mission](docs/preview.png)
@@ -91,8 +91,8 @@ This is a text-only homage to Boris Grishenko and his counter-trace spike in *Go
 
 ## Requirements
 
-- **macOS 15+ on Apple Silicon** for the official native Blood binary (Homebrew or curl installer). It does not need Node.js.
-- **Node.js 22.18 or newer** on other platforms, where the Homebrew formula, curl installer and source checkout fall back to the TypeScript implementation in `src/`.
+- **Official native builds** are available for macOS 15+ (Apple Silicon and Intel), Linux x86-64 (x86-64-v3, glibc 2.35+) and Linux arm64 (glibc 2.35+), plus Windows 10/11 x86-64 (experimental). They do not need Node.js.
+- **Node.js 22.18 or newer** is only needed for the TypeScript reference implementation in `src/`, or as the curl installer's fallback on other architectures.
 - `traceroute` on macOS/Linux, or the built-in `tracert` on Windows.
 - A terminal with Unicode braille and truecolor support (Ghostty, iTerm2, WezTerm, Kitty, Apple Terminal, Windows Terminal, etc.).
 - Network access for geolocation. Use `--no-geo` for an offline, coordinates-free run; `--demo` works completely offline.
@@ -110,13 +110,13 @@ brew install goldeneye-tracert
 goldeneye-tracert --demo
 ```
 
-On Apple Silicon macOS the formula installs the prebuilt native Blood binary; on
-other platforms it installs the TypeScript build, which requires Node.js. The
-formula lives in [LarssonOskar/homebrew-goldeneye](https://github.com/LarssonOskar/homebrew-goldeneye).
+The formula installs the prebuilt native Blood binary on macOS (Apple Silicon
+and Intel) and Linux (x86-64 and arm64). The formula lives in
+[LarssonOskar/homebrew-goldeneye](https://github.com/LarssonOskar/homebrew-goldeneye).
 
-### curl installer
+### curl installer (macOS and Linux)
 
-On macOS 15+ Apple Silicon you can install the latest native binary into
+On macOS and Linux you can install the latest native binary into
 `~/.local/bin` without Homebrew:
 
 ```sh
@@ -127,12 +127,33 @@ The installer verifies the release's SHA-256 checksums before installing and
 checks the installed version. Pin a release or choose another directory with:
 
 ```sh
-curl -fsSL https://github.com/LarssonOskar/goldeneye-tracert/releases/latest/download/install.sh | sh -s -- --version v0.8.1 --dir /usr/local/bin
+curl -fsSL https://github.com/LarssonOskar/goldeneye-tracert/releases/latest/download/install.sh | sh -s -- --version v0.8.2 --dir /usr/local/bin
 ```
 
-On other platforms it installs the TypeScript reference build when Node.js
+It installs native builds for macOS arm64/x64 and Linux x64/arm64. On other
+architectures it falls back to the TypeScript reference build when Node.js
 22.18 or newer is available. Set `GOLDENEYE_VERSION`, `GOLDENEYE_INSTALL_DIR`
 or `GOLDENEYE_DATA_DIR` to configure it, or run with `--help` for all options.
+
+### Windows installer
+
+On Windows 10/11 x86-64, install the native binary into
+`%LOCALAPPDATA%\Programs\goldeneye-tracert` and add it to your user `PATH`
+with PowerShell:
+
+```powershell
+irm https://github.com/LarssonOskar/goldeneye-tracert/releases/latest/download/install.ps1 | iex
+```
+
+To pin a release or choose another directory, download the script and run it
+with parameters:
+
+```powershell
+pwsh -File install.ps1 -Version v0.8.2 -InstallDir C:\Tools\goldeneye
+```
+
+The script verifies the release's SHA-256 checksum and runs the installed
+binary with `--version` before finishing.
 
 ### Updating
 
@@ -144,7 +165,7 @@ You can also update directly:
 goldeneye-tracert --update
 ```
 
-If you installed with the curl installer, rerun the installer to update. The `--update` / `U` flow targets Homebrew installs.
+If you installed with the curl or PowerShell installer, rerun the installer to update. The `--update` / `U` flow targets Homebrew installs.
 
 Use `--no-update-check` to skip the daily GitHub request, for example in scripts or on metered connections. `--demo` never performs an update check.
 

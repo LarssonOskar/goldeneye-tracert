@@ -1,6 +1,6 @@
 Package {
     name: "goldeneye"
-    version: "0.8.1"
+    version: "0.8.2"
     entry: "goldeneye.main"
     ffi: Ffi {
         symbols: ["GetStdHandle", "WaitForSingleObject", "ReadConsoleInputW"]

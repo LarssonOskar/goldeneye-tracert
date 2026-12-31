@@ -1,9 +1,10 @@
 # GoldenEye Tracert — native Blood build
 
 This is the official GoldenEye Tracert implementation: a native Blood 0.0.28
-build shipped in releases and installed by Homebrew on Apple Silicon macOS.
-The TypeScript CLI stays in `../src` as the rendering oracle, parity test
-target and fallback for platforms without a native build.
+build shipped in releases for macOS, Linux and Windows and installed by
+Homebrew on macOS and Linux. The TypeScript CLI stays in `../src` as the
+rendering oracle, parity test target and fallback for platforms without a
+native build.
 
 The Blood build is feature-complete for the CLI described in the main README:
 
@@ -204,18 +205,22 @@ RSS to a few MB.
   timeout, matching the Node overlay's behaviour.
 - **Resize:** the Node CLI listens for terminal resize events; the Blood port
   polls `Tty.winsize` each frame and updates dimensions on change.
-- **Platforms:** built and tested on macOS 15+ arm64. Blood also targets Linux
-  x86-64-v3 / arm64 and has experimental Windows support; Windows (`tracert`)
-  and Linux were not run here. macOS 15+ arm64 is a Blood platform
-  requirement (Intel macOS is cross-compile only).
+- **Platforms:** native binaries are built and smoke-tested for macOS 15+
+  arm64/x64, Linux x86-64-v3 and arm64 (glibc 2.35+), and Windows 10/11 x86-64
+  (experimental, via `tracert` and Win32 console input). Other architectures
+  can still use the TypeScript reference build.
 - **Test hooks:** `--now` and `--snapshot` are extra hidden flags for
   deterministic golden checks; they do not affect normal CLI behaviour.
 - **Help text:** updated to say "Native Blood build (0.0.28)" instead of the
   Node runtime requirement.
-- **Homebrew packaging:** the formula installs the prebuilt native macOS arm64
-  binary on Apple Silicon and keeps the TypeScript reference build via Node.js
-  as a fallback on Intel macOS and Linux. `--update` still drives Homebrew
-  (`brew update && brew upgrade goldeneye-tracert`).
+- **Packaging:** the Homebrew formula installs the prebuilt native binary on
+  macOS arm64/x64 and Linux x64/arm64, with no Node.js dependency. The curl
+  installer covers the same platforms, and `install.ps1` installs the native
+  Windows x64 zip. `--update` still drives Homebrew (`brew update && brew
+  upgrade goldeneye-tracert`).
+- **Cross-platform builds:** `.github/workflows/blood.yml` builds and
+  smoke-tests macOS arm64/x64, Linux x64/arm64 (inside Ubuntu 22.04 for glibc
+  compatibility) and Windows x64.
 
 ## Compatibility details worth knowing
 
