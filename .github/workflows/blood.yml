@@ -47,7 +47,7 @@ jobs:
           blood build . -o "$RUNNER_TEMP/goldeneye-tracert-x64" --release --target x86_64-apple-darwin
           file "$RUNNER_TEMP/goldeneye-tracert-x64"
 
-      - name: Build (Linux, Ubuntu 20.04 glibc)
+      - name: Build (Linux, Ubuntu 22.04 glibc)
         if: startsWith(matrix.asset, 'linux-')
         shell: bash
         run: |
@@ -56,13 +56,13 @@ jobs:
           docker run --rm \
             -v "$PWD:/src:ro" \
             -v "$RUNNER_TEMP/out:/out" \
-            ubuntu:20.04 \
+            ubuntu:22.04 \
             bash -euxc '
               export DEBIAN_FRONTEND=noninteractive
               apt-get update
               apt-get install -y --no-install-recommends bash ca-certificates curl gpg git python3 tar gzip build-essential
               curl -fsSL https://apt.llvm.org/llvm-snapshot.gpg.key | gpg --dearmor -o /usr/share/keyrings/llvm.gpg
-              echo "deb [signed-by=/usr/share/keyrings/llvm.gpg] http://apt.llvm.org/focal/ llvm-toolchain-focal-16 main" > /etc/apt/sources.list.d/llvm.list
+              echo "deb [signed-by=/usr/share/keyrings/llvm.gpg] http://apt.llvm.org/jammy/ llvm-toolchain-jammy-16 main" > /etc/apt/sources.list.d/llvm.list
               apt-get update
               apt-get install -y --no-install-recommends clang-16 lld-16
               ln -sf /usr/lib/llvm-16/bin/clang /usr/local/bin/clang
