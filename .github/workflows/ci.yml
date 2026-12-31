@@ -19,5 +19,6 @@ jobs:
           node-version: ${{ matrix.node }}
           cache: npm
       - run: npm ci
+      - run: sh -n install.sh
       - run: npm test
       - run: npm run typecheck

@@ -91,8 +91,8 @@ This is a text-only homage to Boris Grishenko and his counter-trace spike in *Go
 
 ## Requirements
 
-- **macOS 15+ on Apple Silicon** for the official native Blood binary installed by Homebrew. It does not need Node.js.
-- **Node.js 22.18 or newer** on other platforms, where the Homebrew formula and source checkout fall back to the TypeScript implementation in `src/`.
+- **macOS 15+ on Apple Silicon** for the official native Blood binary (Homebrew or curl installer). It does not need Node.js.
+- **Node.js 22.18 or newer** on other platforms, where the Homebrew formula, curl installer and source checkout fall back to the TypeScript implementation in `src/`.
 - `traceroute` on macOS/Linux, or the built-in `tracert` on Windows.
 - A terminal with Unicode braille and truecolor support (Ghostty, iTerm2, WezTerm, Kitty, Apple Terminal, Windows Terminal, etc.).
 - Network access for geolocation. Use `--no-geo` for an offline, coordinates-free run; `--demo` works completely offline.
@@ -114,6 +114,26 @@ On Apple Silicon macOS the formula installs the prebuilt native Blood binary; on
 other platforms it installs the TypeScript build, which requires Node.js. The
 formula lives in [LarssonOskar/homebrew-goldeneye](https://github.com/LarssonOskar/homebrew-goldeneye).
 
+### curl installer
+
+On macOS 15+ Apple Silicon you can install the latest native binary into
+`~/.local/bin` without Homebrew:
+
+```sh
+curl -fsSL https://github.com/LarssonOskar/goldeneye-tracert/releases/latest/download/install.sh | sh
+```
+
+The installer verifies the release's SHA-256 checksums before installing and
+checks the installed version. Pin a release or choose another directory with:
+
+```sh
+curl -fsSL https://github.com/LarssonOskar/goldeneye-tracert/releases/latest/download/install.sh | sh -s -- --version v0.8.1 --dir /usr/local/bin
+```
+
+On other platforms it installs the TypeScript reference build when Node.js
+22.18 or newer is available. Set `GOLDENEYE_VERSION`, `GOLDENEYE_INSTALL_DIR`
+or `GOLDENEYE_DATA_DIR` to configure it, or run with `--help` for all options.
+
 ### Updating
 
 The interactive uplink checks the latest GitHub release once per day. When a newer version exists, the footer shows `[ UPDATE vX.Y.Z ]` and `[U]PDATE`, and the event log records `UPDATE vX.Y.Z AVAILABLE // PRESS U`. Press `u` to run `brew update` and `brew upgrade goldeneye-tracert`; the app restores the terminal, shows Homebrew's output, and exits so you can restart it.
@@ -123,6 +143,8 @@ You can also update directly:
 ```sh
 goldeneye-tracert --update
 ```
+
+If you installed with the curl installer, rerun the installer to update. The `--update` / `U` flow targets Homebrew installs.
 
 Use `--no-update-check` to skip the daily GitHub request, for example in scripts or on metered connections. `--demo` never performs an update check.
 
