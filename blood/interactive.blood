@@ -52,7 +52,30 @@ fn theme_index_of(theme: ThemeName) -> i64 {
     }
 }
 
-fn stdin_readable(timeout_ms: i32) -> bool needs { std.os.Libc } {
+@repr(C)
+@derive(Copy)
+priv struct WinInputBatch {
+    items: [std.sys.WinInputRecord; 32]
+}
+
+priv extern service WinInputSys {
+    @target(os = "windows")
+    fn get_std_handle(std_handle: i32) -> u64 = "GetStdHandle";
+    @target(os = "windows")
+    fn wait_for_single_object(handle: u64, timeout_ms: u32) -> u32 = "WaitForSingleObject";
+    @target(os = "windows")
+    fn read_console_input_w(handle: u64, mut buf: WinInputBatch, len: u32, mut read: u32) -> i32 = "ReadConsoleInputW";
+}
+
+fn stdin_readable(timeout_ms: i32) -> bool needs { std.os.Libc, WinInputSys } {
+    if std.os.target() is .Windows {
+        let handle = WinInputSys.get_std_handle(-10i32)
+        if handle == 0u64 || handle == 0xFFFF_FFFF_FFFF_FFFFu64 {
+            return false
+        }
+        let timeout: u32 = if timeout_ms < 0 { 0xFFFF_FFFFu32 } else { timeout_ms.to_u32() }
+        return WinInputSys.wait_for_single_object(handle, timeout) == 0u32
+    }
     let batch = std.os.poll_batch(0, 1)
     let n = std.os.Libc.poll(mut batch, std.ffi.CNfds.from_u64(1), timeout_ms) catch {
         std.os.Errno { .. } => return false,
@@ -63,7 +86,71 @@ fn stdin_readable(timeout_ms: i32) -> bool needs { std.os.Libc } {
     (batch.items[0].revents & 1) != 0 || (batch.items[0].revents & 8) != 0 || (batch.items[0].revents & 16) != 0
 }
 
-fn read_stdin_text() -> str needs { std.sys.Stdio } {
+fn read_stdin_text() -> str needs { std.sys.Stdio, WinInputSys } {
+    if std.os.target() is .Windows {
+        let handle = WinInputSys.get_std_handle(-10i32)
+        if handle == 0u64 || handle == 0xFFFF_FFFF_FFFF_FFFFu64 {
+            return ""
+        }
+        let blank = std.sys.WinInputRecord {
+            event_type: 0u16,
+            pad: 0u16,
+            d0: 0u32,
+            d1: 0u32,
+            d2: 0u32,
+            d3: 0u32,
+        }
+        let batch = WinInputBatch { items: [blank; 32] }
+        let got: u32 = 0u32
+        let ok = WinInputSys.read_console_input_w(handle, mut batch, 32u32, mut got)
+        if ok == 0i32 || got == 0u32 {
+            return ""
+        }
+        let out = ""
+        let count: u64 = if got > 32u32 { 32u64 } else { got.to_u64() }
+        for index in 0..count {
+            let rec = batch.items[index]
+            if rec.event_type != std.sys.WIN_KEY_EVENT {
+                continue
+            }
+            if (rec.d0 & 0xFFFFu32) == 0u32 {
+                continue
+            }
+            let repeat_raw = rec.d1 & 0xFFFFu32
+            let repeat: u64 = if repeat_raw == 0u32 {
+                1u64
+            } else if repeat_raw > 8u32 {
+                8u64
+            } else {
+                repeat_raw.to_u64()
+            }
+            let vk = (rec.d1 >> 16) & 0xFFFFu32
+            let ch = (rec.d2 >> 16) & 0xFFFFu32
+            let ctrl_down = (rec.d3 & 0x000Cu32) != 0u32
+            let cp: u32 = if ctrl_down && vk == 67u32 {
+                3u32
+            } else if ch != 0u32 {
+                ch
+            } else if vk == 13u32 {
+                13u32
+            } else if vk == 27u32 {
+                27u32
+            } else if vk == 8u32 {
+                8u32
+            } else {
+                0u32
+            }
+            if cp == 0u32 {
+                continue
+            }
+            let rep: u64 = 0
+            while rep < repeat {
+                out.push_scalar(cp)
+                rep += 1
+            }
+        }
+        return out
+    }
     let bytes = std.bytes.Bytes.with_capacity(4096)
     let n = std.sys.Stdio.read_in(mut bytes) catch { std.sys.IoError { .. } => 0 }
     if n == 0 {
@@ -199,7 +286,7 @@ fn apply_trace_events(
     }
 }
 
-pub fn run_interactive(cfg: CliConfig) -> u8 needs { std.sys.Host, std.os.Libc, std.tasks.Tasks, tls.Tls } {
+pub fn run_interactive(cfg: CliConfig) -> u8 needs { std.sys.Host, std.os.Libc, std.tasks.Tasks, tls.Tls, WinInputSys } {
     let boot_start = now_ms()
     let (default_w, default_h) = terminal_size()
     let width = cfg.width ?? default_w

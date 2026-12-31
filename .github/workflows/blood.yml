@@ -1,0 +1,96 @@
+name: Blood builds
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  build:
+    name: ${{ matrix.asset }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            asset: linux-x64
+            binary: goldeneye-tracert
+          - os: ubuntu-24.04-arm
+            asset: linux-arm64
+            binary: goldeneye-tracert
+          - os: windows-latest
+            asset: windows-x64
+            binary: goldeneye-tracert.exe
+          - os: macos-15
+            asset: macos-arm64
+            binary: goldeneye-tracert
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Blood 0.0.28
+        if: runner.os != 'Windows'
+        shell: bash
+        run: |
+          curl -fsSL https://raw.githubusercontent.com/anomalyco/blood/HEAD/tools/install/install.sh -o "$RUNNER_TEMP/install-blood.sh"
+          sh "$RUNNER_TEMP/install-blood.sh" --version 0.0.28
+          echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
+
+      - name: Install Blood 0.0.28
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          Invoke-WebRequest -Uri https://raw.githubusercontent.com/anomalyco/blood/HEAD/tools/install/install.ps1 -OutFile install-blood.ps1
+          pwsh -File install-blood.ps1 -Version 0.0.28
+          Add-Content -Path $env:GITHUB_PATH -Value (Join-Path $env:LOCALAPPDATA "Programs\Blood\bin")
+          Add-Content -Path $env:GITHUB_PATH -Value "C:\Program Files\LLVM\bin"
+
+      - name: Build and smoke test (Unix)
+        if: runner.os != 'Windows'
+        shell: bash
+        run: |
+          blood --version
+          cd blood
+          blood check .
+          blood test .
+          blood build . -o "$RUNNER_TEMP/goldeneye-tracert" --release
+          "$RUNNER_TEMP/goldeneye-tracert" --version
+          "$RUNNER_TEMP/goldeneye-tracert" --demo --once --no-color --width 80 --height 24 | head -n 2
+          if [ "$RUNNER_OS" = "macOS" ]; then
+            blood build . -o "$RUNNER_TEMP/goldeneye-tracert-x64" --release --target x86_64-apple-darwin
+            file "$RUNNER_TEMP/goldeneye-tracert-x64"
+          fi
+
+      - name: Build and smoke test (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          blood --version
+          Set-Location blood
+          blood check .
+          New-Item -ItemType Directory -Force build | Out-Null
+          blood build . -o build/goldeneye-tracert.exe --release
+          .\build\goldeneye-tracert.exe --version
+          .\build\goldeneye-tracert.exe --demo --once --no-color --width 80 --height 24 | Select-Object -First 2
+
+      - name: Upload artifact (Unix)
+        if: runner.os != 'Windows'
+        uses: actions/upload-artifact@v4
+        with:
+          name: goldeneye-tracert-${{ matrix.asset }}
+          path: ${{ runner.temp }}/goldeneye-tracert
+
+      - name: Upload macOS Intel artifact
+        if: matrix.asset == 'macos-arm64'
+        uses: actions/upload-artifact@v4
+        with:
+          name: goldeneye-tracert-macos-x64
+          path: ${{ runner.temp }}/goldeneye-tracert-x64
+
+      - name: Upload artifact (Windows)
+        if: runner.os == 'Windows'
+        uses: actions/upload-artifact@v4
+        with:
+          name: goldeneye-tracert-${{ matrix.asset }}
+          path: blood/build/goldeneye-tracert.exe

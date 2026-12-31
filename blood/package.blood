@@ -2,7 +2,9 @@ Package {
     name: "goldeneye"
     version: "0.8.1"
     entry: "goldeneye.main"
-    ffi: Ffi {}
+    ffi: Ffi {
+        symbols: ["GetStdHandle", "WaitForSingleObject", "ReadConsoleInputW"]
+    }
     deps: [
         Dep { name: "http", source: .Blood, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
         Dep { name: "tls", source: .Blood, caps: [.Fs] }
