@@ -18,7 +18,7 @@ Usage:
   install.sh [--version VERSION] [--dir DIR] [--help]
 
 Options:
-  --version VERSION   Release tag to install (default: latest), e.g. v0.8.2
+  --version VERSION   Release tag to install (default: latest), e.g. v0.8.3
   --dir DIR           Directory for the goldeneye-tracert executable
                       (default: $HOME/.local/bin)
   -h, --help          Show this help

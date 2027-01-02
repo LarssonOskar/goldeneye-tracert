@@ -25,12 +25,12 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - name: Install Blood 0.0.28 (macOS)
+      - name: Install Blood 0.0.30 (macOS)
         if: matrix.asset == 'macos-arm64'
         shell: bash
         run: |
           curl -fsSL https://raw.githubusercontent.com/anomalyco/blood/HEAD/tools/install/install.sh -o "$RUNNER_TEMP/install-blood.sh"
-          sh "$RUNNER_TEMP/install-blood.sh" --version 0.0.28
+          sh "$RUNNER_TEMP/install-blood.sh" --version 0.0.30
           echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
 
       - name: Build (macOS)
@@ -62,15 +62,15 @@ jobs:
               apt-get update
               apt-get install -y --no-install-recommends bash ca-certificates curl gpg git python3 tar gzip build-essential
               curl -fsSL https://apt.llvm.org/llvm-snapshot.gpg.key | gpg --dearmor -o /usr/share/keyrings/llvm.gpg
-              echo "deb [signed-by=/usr/share/keyrings/llvm.gpg] http://apt.llvm.org/jammy/ llvm-toolchain-jammy-16 main" > /etc/apt/sources.list.d/llvm.list
+              echo "deb [signed-by=/usr/share/keyrings/llvm.gpg] http://apt.llvm.org/jammy/ llvm-toolchain-jammy-19 main" > /etc/apt/sources.list.d/llvm.list
               apt-get update
-              apt-get install -y --no-install-recommends clang-16 lld-16
-              ln -sf /usr/lib/llvm-16/bin/clang /usr/local/bin/clang
-              ln -sf /usr/lib/llvm-16/bin/clang++ /usr/local/bin/clang++
+              apt-get install -y --no-install-recommends clang-19 lld-19
+              ln -sf /usr/lib/llvm-19/bin/clang /usr/local/bin/clang
+              ln -sf /usr/lib/llvm-19/bin/clang++ /usr/local/bin/clang++
               curl -fsSL https://raw.githubusercontent.com/anomalyco/blood/HEAD/tools/install/install.sh -o /tmp/install-blood.sh
-              sh /tmp/install-blood.sh --version 0.0.28
+              sh /tmp/install-blood.sh --version 0.0.30
               export PATH="/root/.blood/bin:$PATH"
-              export BLOOD_CC=/usr/lib/llvm-16/bin/clang
+              export BLOOD_CC=/usr/lib/llvm-19/bin/clang
               cp -a /src/blood /work
               cd /work
               blood check .
@@ -83,12 +83,12 @@ jobs:
           cp "$RUNNER_TEMP/out/goldeneye-tracert" "$RUNNER_TEMP/goldeneye-tracert"
           file "$RUNNER_TEMP/goldeneye-tracert"
 
-      - name: Install Blood 0.0.28 (Windows)
+      - name: Install Blood 0.0.30 (Windows)
         if: runner.os == 'Windows'
         shell: pwsh
         run: |
           Invoke-WebRequest -Uri https://raw.githubusercontent.com/anomalyco/blood/HEAD/tools/install/install.ps1 -OutFile install-blood.ps1
-          pwsh -File install-blood.ps1 -Version 0.0.28
+          pwsh -File install-blood.ps1 -Version 0.0.30
           Add-Content -Path $env:GITHUB_PATH -Value (Join-Path $env:LOCALAPPDATA "Programs\Blood\bin")
           Add-Content -Path $env:GITHUB_PATH -Value "C:\Program Files\LLVM\bin"
 

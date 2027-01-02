@@ -1,6 +1,6 @@
 # GoldenEye Tracert — native Blood build
 
-This is the official GoldenEye Tracert implementation: a native Blood 0.0.28
+This is the official GoldenEye Tracert implementation: a native Blood 0.0.30
 build shipped in releases for macOS, Linux and Windows and installed by
 Homebrew on macOS and Linux. The TypeScript CLI stays in `../src` as the
 rendering oracle, parity test target and fallback for platforms without a
@@ -138,7 +138,7 @@ checks boot skip, frame rendering, pause, demo lock, spike compose/sent/ping,
 Esc dismissal, new-target prompt editing/cancel, a real trace using a fake
 `traceroute` on `PATH`, clean terminal restore and SIGTERM restoration.
 
-Results on this machine (Blood 0.0.28, macOS arm64):
+Results on this machine (Blood 0.0.30, macOS arm64):
 
 ```text
 blood test .   : 20/20 passed
@@ -162,7 +162,7 @@ Live network and worker checks were also exercised manually:
 
 ## Measurements
 
-Apple M2 Pro, macOS arm64, Node 26.13.0, Blood 0.0.28, release build.
+Apple M2 Pro, macOS arm64, Node 26.13.0, Blood 0.0.30, release build.
 Median of 15 runs from `bench.mjs` (wall time includes spawning the process).
 
 | Case | Node wall ms | Node RSS MB | Blood wall ms | Blood RSS MB | Speedup | RSS ratio |
@@ -180,7 +180,7 @@ Sizes:
 | Blood `--opt z` binary | 3,326,680 B (3.17 MiB) |
 | Node app npm tarball / unpacked source | 109 KB / 240 KB |
 | Node runtime install required by the reference build (Node 26.13.0) | ~77 MB |
-| Blood developer toolchain (`~/.blood/toolchains/v0.0.28`) | 248 MB |
+| Blood developer toolchain (`~/.blood/toolchains/v0.0.30`) | 248 MB |
 
 The demo-only Blood POC was 520 KiB; adding `pkg/http`, the statically linked
 AWS-LC TLS backend (`tls.awslc`) and the denser map stipple brings the full
@@ -196,7 +196,7 @@ RSS to a few MB.
   delay route lookups; multi-host concurrency is still sequential like
   `ClientFetch`. A slow network never blocks rendering or input.
 - **TLS/crypto:** HTTPS requests use `pkg/http` with the explicit `tls.Tls`
-  capability from Blood 0.0.28, backed by `tls.awslc` (statically linked
+  capability from Blood 0.0.30, backed by `tls.awslc` (statically linked
   AWS-LC 5.19.0, TLS 1.3) opted in with `allow_ffi: true`. Blood's TLS bindings
   are still early pre-alpha and unaudited; the Node reference uses Node's TLS
   stack. Plain `ip-api.com` batch lookups use HTTP in both.
@@ -211,7 +211,7 @@ RSS to a few MB.
   can still use the TypeScript reference build.
 - **Test hooks:** `--now` and `--snapshot` are extra hidden flags for
   deterministic golden checks; they do not affect normal CLI behaviour.
-- **Help text:** updated to say "Native Blood build (0.0.28)" instead of the
+- **Help text:** updated to say "Native Blood build (0.0.30)" instead of the
   Node runtime requirement.
 - **Packaging:** the Homebrew formula installs the prebuilt native binary on
   macOS arm64/x64 and Linux x64/arm64, with no Node.js dependency. The curl

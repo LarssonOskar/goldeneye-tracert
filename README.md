@@ -16,7 +16,7 @@
 ║ ORIGIN Stockholm, SE   →   ACTIVE Tokyo, JP   268.2ms   ROUTE LOCK 100%                ║
 ╠════════════════════════════════════════════════════════════════════════════════════════╣
 ║ › TARGET LOCKED // ORBITAL SOLUTION CONVERGED                                          ║
-╚═┤ GOLDENEYE TRACE v0.8.2 ├═════════════════════════════════════════════════════════════╝
+╚═┤ GOLDENEYE TRACE v0.8.3 ├═════════════════════════════════════════════════════════════╝
 ```
 
 ![GoldenEye Tracert running a locked demo mission](docs/preview.png)
@@ -127,7 +127,7 @@ The installer verifies the release's SHA-256 checksums before installing and
 checks the installed version. Pin a release or choose another directory with:
 
 ```sh
-curl -fsSL https://github.com/LarssonOskar/goldeneye-tracert/releases/latest/download/install.sh | sh -s -- --version v0.8.2 --dir /usr/local/bin
+curl -fsSL https://github.com/LarssonOskar/goldeneye-tracert/releases/latest/download/install.sh | sh -s -- --version v0.8.3 --dir /usr/local/bin
 ```
 
 It installs native builds for macOS arm64/x64 and Linux x64/arm64. On other
@@ -149,7 +149,7 @@ To pin a release or choose another directory, download the script and run it
 with parameters:
 
 ```powershell
-pwsh -File install.ps1 -Version v0.8.2 -InstallDir C:\Tools\goldeneye
+pwsh -File install.ps1 -Version v0.8.3 -InstallDir C:\Tools\goldeneye
 ```
 
 The script verifies the release's SHA-256 checksum and runs the installed
@@ -175,7 +175,7 @@ Use `--no-update-check` to skip the daily GitHub request, for example in scripts
 git clone https://github.com/LarssonOskar/goldeneye-tracert.git
 cd goldeneye-tracert
 
-# native Blood build (macOS 15+ Apple Silicon, Blood 0.0.28)
+# native Blood build (macOS 15+ Apple Silicon, Blood 0.0.30)
 cd blood
 blood build . -o .build/goldeneye --release
 ./.build/goldeneye --demo
@@ -301,7 +301,7 @@ Not reaching the target is often the target or its edge network filtering probes
 
 ## Development
 
-The official implementation lives in `blood/` and is built with Blood 0.0.28:
+The official implementation lives in `blood/` and is built with Blood 0.0.30:
 
 ```sh
 cd blood

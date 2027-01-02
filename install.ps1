@@ -7,7 +7,7 @@ Installs goldeneye-tracert on Windows x64.
 irm https://github.com/LarssonOskar/goldeneye-tracert/releases/latest/download/install.ps1 | iex
 
 .EXAMPLE
-pwsh -File install.ps1 -Version v0.8.2
+pwsh -File install.ps1 -Version v0.8.3
 #>
 [CmdletBinding()]
 param(

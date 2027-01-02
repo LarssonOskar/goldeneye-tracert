@@ -28,7 +28,7 @@ fn parse_theme_name(text: str) -> Option<ThemeName> {
     }
 }
 
-fn terminal_size() -> (i64, i64) needs { std.sys.Stdio, std.sys.Tty } {
+fn terminal_size() -> (i64, i64) needs { std.sys.Stdio, std.sys.Tty, std.os.Libc } {
     let w: i64 = 120
     let h: i64 = 40
     if std.sys.Stdio.is_tty(1) {
@@ -75,7 +75,7 @@ Options:
   -h, --help            show this help
   -v, --version         show version
 
-Native Blood build (0.0.28): no Node.js runtime required.
+Native Blood build (0.0.30): no Node.js runtime required.
 Press Q to quit, SPACE to pause, R to retrace, N (or /) for a new target, T to cycle the theme.
 When an update is available, press U to run the Homebrew upgrade.
 """

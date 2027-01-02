@@ -159,7 +159,7 @@ fn read_stdin_text() -> str needs { std.sys.Stdio, WinInputSys } {
     std.text.from_utf8_lossy(bytes.view_of())
 }
 
-fn terminal_winsize_pair() -> Option<(i64, i64)> needs { std.sys.Tty } {
+fn terminal_winsize_pair() -> Option<(i64, i64)> needs { std.sys.Tty, std.os.Libc } {
     let fd = std.os.from_raw(1)
     let ws = try { std.sys.Tty.winsize(fd)? } catch {
         std.sys.IoError { .. } => {
