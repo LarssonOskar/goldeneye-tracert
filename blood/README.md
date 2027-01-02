@@ -90,6 +90,9 @@ developer checks below run without exporting `PATH` first.
 
 ## Run it
 
+Blood 0.0.30 requires Clang 18+ (or Apple Clang 17+) for arm64 targets; the
+Linux CI builds use `clang-19` from `apt.llvm.org`.
+
 ```sh
 cd blood
 
@@ -162,29 +165,29 @@ Live network and worker checks were also exercised manually:
 
 ## Measurements
 
-Apple M2 Pro, macOS arm64, Node 26.13.0, Blood 0.0.30, release build.
+Apple M2 Pro, macOS arm64, Node 24.14.1, Blood 0.0.30, release build.
 Median of 15 runs from `bench.mjs` (wall time includes spawning the process).
 
 | Case | Node wall ms | Node RSS MB | Blood wall ms | Blood RSS MB | Speedup | RSS ratio |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| `--version` | 720.6 | 84.4 | 12.5 | 2.3 | 57.5× | 36.3× |
-| `--demo --once 120x40` | 752.5 | 118.5 | 23.4 | 12.0 | 32.2× | 9.9× |
-| `--demo --once 132x44` | 813.6 | 118.6 | 24.9 | 12.0 | 32.7× | 9.9× |
-| `--demo --once 132x44 color` | 821.2 | 118.5 | 23.7 | 12.0 | 34.6× | 9.9× |
+| `--version` | 446.3 | 88.1 | 11.4 | 2.0 | 39.0× | 44.4× |
+| `--demo --once 120x40` | 516.5 | 127.3 | 21.6 | 11.8 | 23.9× | 10.8× |
+| `--demo --once 132x44` | 537.1 | 127.5 | 23.9 | 11.8 | 22.5× | 10.8× |
+| `--demo --once 132x44 color` | 556.1 | 128.0 | 15.0 | 11.8 | 37.1× | 10.9× |
 
 Sizes:
 
 | Artifact | Size |
 | --- | ---: |
-| Official Blood release binary (full app, embedded mask, HTTP + AWS-LC TLS, links `libSystem`) | 3,822,774 B (3.65 MiB) |
-| Blood `--opt z` binary | 3,326,680 B (3.17 MiB) |
+| Official Blood release binary (full app, embedded mask, HTTP + AWS-LC TLS, links `libSystem`) | 3,740,182 B (3.57 MiB) |
+| Blood `--opt z` binary | 3,210,836 B (3.06 MiB) |
 | Node app npm tarball / unpacked source | 109 KB / 240 KB |
-| Node runtime install required by the reference build (Node 26.13.0) | ~77 MB |
-| Blood developer toolchain (`~/.blood/toolchains/v0.0.30`) | 248 MB |
+| Node runtime install required by the reference build (Node 24.14.1) | ~77 MB |
+| Blood developer toolchain (`~/.blood/toolchains/v0.0.30`) | 222 MB |
 
 The demo-only Blood POC was 520 KiB; adding `pkg/http`, the statically linked
 AWS-LC TLS backend (`tls.awslc`) and the denser map stipple brings the full
-binary to 3.65 MiB while staying ~21× smaller than the installed Node runtime.
+binary to 3.57 MiB while staying ~21× smaller than the installed Node runtime.
 The 9.3 MB land mask makes up most of the ~12 MB RSS; bit-packing it would drop
 RSS to a few MB.
 
